@@ -287,3 +287,164 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
 
   console.log('Offline send-limit checks passed: no local delay, typed platform rejection, private notices without recursion, group reservations, live IPC/model errors, idempotency and uncertain-delivery stop.');
 } finally { await bridge?.close(); await controller?.close(); await rm(root, { recursive: true, force: true }); }
+
+// Asynchronous workspace files use their own IDs and do not block group replies.
+{
+  const { StoredFiles } = await import('../lib/stored-files.mjs');
+  const { resolveReplyFile } = await import('../lib/file-sends.mjs');
+  const { ReplyRouting } = await import('../lib/reply-routing.mjs');
+  const { groupTaskAccess } = await import('../lib/group-policy.mjs');
+  const { registerSendFileTool } = await import('../lib/tools/send-files.mjs');
+  const { toolRegistrar } = await import('../lib/tools/register.mjs');
+  const { toolPolicy } = await import('../lib/tool-policy.mjs');
+  const { MessageRecords } = await import('../lib/message-records.mjs');
+  const { ConversationEvents } = await import('../lib/conversation-events.mjs');
+  const temporary = await mkdtemp(join(tmpdir(), 'async-file-send-'));
+  const fileStore = new Store(temporary), scope = 'group:sl~123456~777777';
+  const files = new StoredFiles(fileStore, scope), records = new MessageRecords(fileStore);
+  const inbox = new ConversationEvents(); let notices = [];
+  const eventTurn = inbox.begin({ canReadMessages: true, interrupt() {}, wake: async status => notices.push(status.notice) });
+  const group = { id: scopeId(scope), openid: 'sl~123456~777777', allowed: true, listen: true, engage: true, push: false };
+  await fileStore.write(join(temporary, 'groups', `${scopeId(scope)}.json`), group);
+  await files.save('report.txt', ['fixture file body']);
+  await files.save('received.txt', ['received private content'], { provenance: { kind: 'qq_attachment' } });
+  await assert.rejects(resolveReplyFile(scope, 'received.txt', fileStore, () => true, true), /CROSS_CONVERSATION_ASSET_DISABLED/);
+  await assert.rejects(resolveReplyFile(scope, '../escape.txt', fileStore, () => true), /WORKSPACE_/);
+  const calls = []; let chunk, uploadGate, signalUpload, uploadSeen, submitGate, signalSubmit, releaseSubmit;
+  const hold = () => { uploadGate = new Promise(resolve => { release = resolve; }); uploadSeen = new Promise(resolve => { signalUpload = resolve; }); };
+  let release; hold();
+  const transport = new SnowLumaTransport({ account: '123456', url: 'http://snowluma:3000/', token: 'synthetic',
+    fetch: async (_url, init) => {
+      const { action, params } = JSON.parse(init.body); calls.push({ action, params });
+      let data = { message_id: 42 };
+      if (action === 'upload_group_file' && submitGate) { signalSubmit(); await submitGate; }
+      if (action === 'upload_file_stream') {
+        if (!params.is_complete) { chunk = params; signalUpload(); await uploadGate; }
+        data = params.is_complete
+          ? { type: 'response', status: 'file_complete', stream_id: params.stream_id, received_chunks: 1, total_chunks: 1,
+            file_size: chunk.file_size, file_path: '/synthetic/file', file_name: chunk.filename, sha256: '0'.repeat(64) }
+          : { type: 'stream', status: 'chunk_received', stream_id: params.stream_id, total_chunks: 1, received_chunks: 1 };
+      }
+      return new Response(JSON.stringify({ status: 'ok', retcode: 0, data, ...(action === 'upload_file_stream' ? { stream: 'stream-action' } : {}) }) + '\n');
+    } });
+  let failRelease = false;
+  const groupQueue = new SerialQueue();
+  const groups = { read: async () => ({ ...group }), records: async () => [{ ...group }],
+    update: (_id, change) => groupQueue.run(async () => { const wasPending = group.pushPending; await change(group);
+      if (failRelease && wasPending && !group.pushPending) { failRelease = false; throw new Error('FIXTURE_STATE_WRITE_FAILED'); }
+      return { ...group }; }) };
+  const delivery = new ChatDelivery({ transport: transport.send.bind(transport), diagnostics: new DeliveryDiagnostics(),
+    assertCanContinue: async () => { if (!group.allowed || group.taskBlocked) throw new Error('GROUP_SENDING_PAUSED'); },
+    notifyAdmins: async () => {}, rememberReply: (scope, content, result) => records.captureReply(scope, content, result) });
+  const c = { admins: ['sl~123456~654321'], groupAccess: groups, replyContacts: { records: async () => [], get: async () => null },
+    lane: () => ({ epoch: 0 }), chatAccess: { accepts: async () => true }, debug: { record() {} },
+    stopConversation: async () => { group.taskBlocked = 'SEND_FAILED'; },
+    sendRoutedReply: (scope, text, isActive, beforeSend, media, beforeCommit, file) => delivery.send(scope, { text, media, file },
+      { isActive, beforeSend, beforeCommit, history: true }) };
+  const routing = await new ReplyRouting(c).session(scope, 'files', () => true, async owner => {
+    const access = groupTaskAccess(group, 'batch', { owner }); if (!access.canReply) throw new Error(access.reason);
+  });
+  const replies = new GroupPush(groups, {}, (id, text, options) => delivery.send(`group:${id}`, { text }, options),
+    () => 'fixture', () => {}, () => ({})).replies(scopeId(scope), 'chat',
+    { requestId: 'files', scope, isActive: () => true, stopReason: () => 'REPLY_TURN_EXPIRED' });
+  const fileBridge = await ReplyBridge.open(); const turn_id = randomUUID();
+  const binding = fileBridge.bind({ id: turn_id, send: (text, _target, _media, active) => replies.sendPart(text, active),
+    sendFile: async (name, target, active) => routing.send(target, '', undefined, active,
+      await resolveReplyFile(scope, name, fileStore, active, target !== 'current')),
+    mediaEvent: notice => inbox.notify(eventTurn, notice) });
+  const endpoints = new Map();
+  const register = toolRegistrar({ registerTool(name, options, action) { endpoints.set(name, { schema: z.object(options.inputSchema), action }); } }, toolPolicy(false, true));
+  registerSendFileTool(register, fileBridge.path); registerReplyTools(register, fileBridge.path);
+  const invoke = (name, args) => { const tool = endpoints.get(name); return tool.action(tool.schema.parse({ turn_id, ...args })); };
+  const value = result => JSON.parse(result.content[0].text);
+  try {
+    const request_id = randomUUID();
+    const args = { request_id, file_name: 'report.txt' };
+    assert.equal(value(await invoke('send_file', args)).status, 'pending');
+    await uploadSeen;
+    assert.equal(group.pushPending, undefined); // Upload does not own the final-send reservation.
+    assert.equal(value(await invoke('send_file', args)).status, 'sending');
+    assert.equal(value(await invoke('send_file', { ...args, file_name: 'different.txt' })).code, 'FILE_SEND_CONFLICT');
+    const chat = await invoke('send_reply', { part_id: 1, text: 'chat while the file uploads' });
+    assert.equal(value(chat).sent, true);
+    assert(calls.some(call => call.action === 'send_group_msg'));
+    assert(!calls.some(call => call.action === 'upload_group_file'));
+    const submitSeen = new Promise(resolve => { signalSubmit = resolve; });
+    submitGate = new Promise(resolve => { releaseSubmit = resolve; });
+    release(); await submitSeen;
+    assert(group.pushOwner.startsWith('file:'));
+    let chatSettled = false;
+    const secondChat = invoke('send_reply', { part_id: 2, text: 'chat waits only for final submission' }).then(result => { chatSettled = true; return result; });
+    await new Promise(resolve => setTimeout(resolve, 40)); assert.equal(chatSettled, false);
+    releaseSubmit(); await binding.turn.files.queue.idle;
+    assert.equal(value(await secondChat).sent, true); submitGate = null;
+    assert.equal(value(await invoke('send_file', { operation: 'status', request_id })).status, 'sent');
+    assert.equal(calls.filter(call => call.action === 'upload_group_file').length, 1);
+    assert.equal(calls.find(call => call.action === 'upload_group_file').params.name, 'report.txt');
+    assert.equal(notices.filter(notice => notice?.kind === 'file_send_completed').length, 1);
+    assert.equal(binding.turn.answerSent, 3); // Two chat replies plus one accepted file.
+    assert.equal(binding.turn.attempts.size, 2); // File job did not occupy a reply part ID.
+    const history = await records.find(scope, 'reply:' + (await records.database(scope)).prepare("SELECT substr(id,7) AS id FROM records LIMIT 1").get().id);
+    assert(history.components.some(item => item.type === 'file' && item.filename === 'report.txt'));
+    assert(!JSON.stringify(history).includes('fixture file body'));
+    await invoke('send_file', args);
+    assert.equal(calls.filter(call => call.action === 'upload_group_file').length, 1);
+    // The same chain supports an offered administrator private recipient.
+    const privateId = randomUUID();
+    await invoke('send_file', { request_id: privateId, file_name: 'report.txt', target: 'admin:1' });
+    await binding.turn.files.queue.idle;
+    assert.equal(calls.filter(call => call.action === 'upload_private_file').length, 1);
+    assert.equal(value(await invoke('send_file', { operation: 'status', request_id: privateId })).status, 'sent');
+    // Post-acceptance state failure must not turn an accepted file into a retryable failure.
+    failRelease = true;
+    const acceptedId = randomUUID();
+    await invoke('send_file', { request_id: acceptedId, file_name: 'report.txt' }); await binding.turn.files.queue.idle;
+    assert.equal(value(await invoke('send_file', { operation: 'status', request_id: acceptedId })).status, 'sent');
+    assert.equal(group.taskBlocked, 'SEND_FAILED'); delete group.taskBlocked; // Synthetic operator resume.
+    // File replacement during upload must fail before the final QQ submission.
+    hold();
+    const changedId = randomUUID();
+    await invoke('send_file', { request_id: changedId, file_name: 'report.txt' }); await uploadSeen;
+    await files.save('report.txt', ['replacement'], { overwrite: true }); release(); await binding.turn.files.queue.idle;
+    assert.equal(value(await invoke('send_file', { operation: 'status', request_id: changedId })).status, 'failed');
+    assert.equal(calls.filter(call => call.action === 'upload_group_file').length, 2);
+    assert.equal(binding.turn.failed, true); assert.equal(group.taskBlocked, 'SEND_FAILED');
+    assert.equal(value(await invoke('send_file', { request_id: changedId, file_name: 'report.txt' })).status, 'failed');
+    assert.equal(value(await invoke('send_reply', { part_id: 3, text: 'must not send after failure' })).code, 'REPLY_TURN_EXPIRED');
+  } finally { release(); releaseSubmit?.(); await binding.close(); await fileBridge.close(); inbox.close(); await records.close(); await rm(temporary, { recursive: true, force: true }); }
+}
+console.log('Async file sends: MCP/IPC jobs, concurrent group chat, private/group upload, acceptance archive, idempotency and stale-file failure passed.');
+
+// File status stays distinct from send_reply, with terminal/429/cleanup semantics.
+{
+  const ids = [randomUUID(), randomUUID()]; let finish, sent = 0, notified = 0;
+  const fileBridge = new ReplyBridge();
+  const binding = fileBridge.bind({ id: 'files-lifecycle', send: async () => {},
+    sendFile: async (_name, _target, active) => { await new Promise(resolve => { finish = resolve; }); if (!active()) throw new Error('REPLY_TURN_EXPIRED'); sent++; },
+    mediaEvent: async () => { notified++; throw new Error('FIXTURE_NOTIFICATION_FAILED'); } });
+  const start = request_id => fileBridge.dispatch({ turn_id: 'files-lifecycle', action: 'send_file', operation: 'start', request_id, file_name: 'x.txt' });
+  await start(ids[0]); await Promise.resolve();
+  let closed = false; const cleanup = binding.close().then(() => { closed = true; });
+  await Promise.resolve(); assert.equal(closed, false); finish(); await cleanup;
+  assert.equal(sent, 0); assert.equal(closed, true); assert.equal(notified, 1);
+  const rateBridge = new ReplyBridge(); let attempts = 0;
+  const rateBinding = rateBridge.bind({ id: 'file-rate', send: async () => {},
+    sendFile: async () => { attempts++; throw new Error('QQ_RATE_LIMITED'); } });
+  await rateBridge.dispatch({ turn_id: 'file-rate', action: 'send_file', operation: 'start', request_id: ids[1], file_name: 'x.txt' });
+  await rateBinding.turn.files.queue.idle;
+  assert.equal(rateBinding.turn.failed, false); assert.equal(rateBinding.turn.currentRejected, true);
+  const rateStatus = await rateBridge.dispatch({ turn_id: 'file-rate', action: 'send_file', operation: 'status', request_id: ids[1] });
+  assert.equal(rateStatus.code, 'QQ_RATE_LIMITED'); assert.equal(rateStatus.status, 'failed'); assert.equal(attempts, 1);
+  await rateBridge.dispatch({ turn_id: 'file-rate', part_id: 1, text: 'other authorized work can continue' });
+  await rateBinding.close();
+}
+
+// Completion-notice errors cannot change actual file acceptance.
+{
+  const { FileSends } = await import('../lib/file-sends.mjs');
+  const jobs = new FileSends({ isActive: () => true, send: async () => {}, notify: async () => { throw new Error('FIXTURE_NOTICE_FAILED'); } });
+  const request_id = randomUUID(); jobs.request({ request_id, file_name: 'x.txt' });
+  await jobs.queue.idle;
+  assert.equal(jobs.request({ operation: 'status', request_id }).status, 'sent');
+  await jobs.close();
+}
