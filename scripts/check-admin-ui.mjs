@@ -282,15 +282,26 @@ try {
   assert.deepEqual(publications, ['任务完成']);
 
   // Settings keep their text and command rows at the common delivery boundary.
-  const sends = [];
+  const sends = []; const deliveryFailures = [];
   const delivery = new ChatDelivery({ transport: async (_target, content, { beforeCommit }) => {
     await beforeCommit(); sends.push(content); return {};
-  }, diagnostics: new DeliveryDiagnostics(), onState() {}, assertCanContinue: async () => {}, notifyAdmins: async () => {} });
+  }, diagnostics: new DeliveryDiagnostics(), onState() {}, assertCanContinue: async () => {},
+  notifyAdmins: async report => deliveryFailures.push(report) });
   const response = new ChatResponse({ message: { kind: 'c2c', senderId: 'operator', requestId: 'menu' },
     delivery, debug: { record() {} }, onState() {} });
   await response.send(menus.get('/settings'));
   assert.equal(sends.length, 2); assert.equal(sends[0].text, menus.get('/settings').text);
   assert(!sends[0].buttons); assert.deepEqual(sends[1].buttons, menus.get('/settings').buttons);
+
+  // Conflicting operator content must fail at the common delivery boundary,
+  // rather than silently choosing a file and dropping the media.
+  const invalidResponse = new ChatResponse({ message: { kind: 'c2c', senderId: 'operator', requestId: 'mixed-content' },
+    delivery, debug: { record() {} }, onState() {} });
+  assert.deepEqual(await invalidResponse.send({ text: 'ambiguous export',
+    media: { type: 'image', bytes: Buffer.from('GIF89a') },
+    file: { name: 'report.txt', text: 'synthetic export' } }), { deliveryFailed: true });
+  assert.equal(sends.length, 2); assert.equal(deliveryFailures.length, 1);
+  assert.equal(deliveryFailures[0].scope, 'c2c:operator');
 
   const notices = [];
   const notifier = new AdminNotifications(controller, { send: async (_scope, text, options) => { await options.beforeSend(); await options.beforeCommit(); notices.push(text); } });
