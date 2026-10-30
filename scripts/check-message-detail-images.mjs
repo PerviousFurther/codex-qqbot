@@ -76,6 +76,7 @@ try {
           { message: [{ type: 'text', data: { text: 'no invented sender or time' } }] }] };
       } } };
     const acquisition = new SnowLumaForwards(channel);
+    c.readQuotedMessage = (...args) => acquisition.readMessage(...args);
     c.readForward = (...args) => acquisition.read(...args);
     const bridge = await ReplyBridge.open(); const turnId = randomUUID();
     const session = new ChatContext(c).session(snowScope, async () => {
@@ -97,6 +98,69 @@ try {
       return { parent: record.messageId, id: record.components[0].messageId };
     };
     try {
+      let quoteCalls = 0, quoteMutation;
+      const baseQuote = id => ({ message_type: 'group', group_id: 777777, message_id: id,
+        sender: { user_id: 654321 }, time: Math.floor(Date.now() / 1000) - 60,
+        message: [{ type: 'text', data: { text: 'acquired quote body' } },
+          { type: 'image', data: { url: 'https://gchat.qpic.cn/quote-pixel?token=PRIVATE_TOKEN' } },
+          { type: 'reply', data: { id: '4999' } }] });
+      channel.client.getMessage = async (id, options) => {
+        quoteCalls++; assert.equal(options.timeoutMs, 15000);
+        return quoteMutation ? quoteMutation(baseQuote(id), options) : baseQuote(id);
+      };
+      const receiveQuote = async id => {
+        const incoming = await snowMessage({ post_type: 'message', message_type: 'group', self_id: 123456,
+          user_id: 654321, group_id: 777777, message_id: nextId++, message: [
+            { type: 'text', data: { text: 'reply to the original' } }, { type: 'reply', data: { id: String(id) } }] }, '123456');
+        return records.capture(snowScope, incoming, null, true);
+      };
+      const quotedParent = await receiveQuote(4000);
+      await read({ id: quotedParent.messageId, include_images: false });
+      assert.equal(quoteCalls, 0); // Parent paging never starts acquisition.
+      const quoteResult = await read({ id: 'slmsg~4000' });
+      assert(!quoteResult.isError, JSON.stringify(quoteResult));
+      assert(JSON.stringify(quoteResult).includes('acquired quote body'));
+      assert(quoteResult.content.some(block => block.type === 'image' && block.data === pixels.toString('base64')));
+      assert(!JSON.stringify(quoteResult).includes('PRIVATE_TOKEN'));
+      assert(!JSON.stringify(quoteResult).includes('gchat.qpic.cn'));
+      assert.equal(quoteCalls, 1); // The fetched quote's own reference stays unread.
+      assert.equal((await records.find(snowScope, 'slmsg~4000')).source, 'qq_quote_detail');
+      await read({ id: 'slmsg~4000', include_images: false }); assert.equal(quoteCalls, 1);
+      assert.equal(page(await read({ id: 'slmsg~8999' })).code, 'QUOTE_REFERENCE_UNAVAILABLE');
+      assert.equal(quoteCalls, 1);
+      for (const mutation of [row => ({ ...row, group_id: 888888 }), row => ({ ...row, message_id: 9999 }),
+        row => ({ ...row, message_type: 'private' }), row => ({ ...row, time: 1700000000 }),
+        row => ({ ...row, group_id: undefined }), row => ({ ...row, self_id: 999999 })]) {
+        const id = 4001 + quoteCalls;
+        await receiveQuote(id); quoteMutation = mutation;
+        assert.equal(page(await read({ id: `slmsg~${id}`, include_images: false })).code, 'QUOTE_RESPONSE_INVALID');
+        assert(!await records.find(snowScope, `slmsg~${id}`));
+      }
+      await receiveQuote(4500);
+      quoteMutation = () => { throw new Error('private SDK URL must not escape'); };
+      assert.equal(page(await read({ id: 'slmsg~4500' })).code, 'QUOTE_ACQUISITION_FAILED');
+      quoteMutation = row => { active = false; return row; };
+      assert.equal(page(await read({ id: 'slmsg~4500' })).code, 'CONTEXT_SOURCE_UNAVAILABLE');
+      assert(!await records.find(snowScope, 'slmsg~4500')); active = true;
+      quoteMutation = row => { channel.generation++; return row; };
+      assert.equal(page(await read({ id: 'slmsg~4500' })).code, 'SNOWLUMA_CONNECTION_UNAVAILABLE');
+      quoteMutation = async row => { await records.clear(snowScope); return row; };
+      assert.equal(page(await read({ id: 'slmsg~4500' })).code, 'MESSAGE_NOT_RETAINED');
+      assert(!await records.find(snowScope, 'slmsg~4500'));
+      quoteMutation = undefined;
+      const privateScope = 'c2c:sl~123456~654321';
+      const privateQuote = await snowMessage({ post_type: 'message', message_type: 'private', self_id: 123456,
+        user_id: 654321, message_id: 4600, message: [{ type: 'reply', data: { id: '4601' } }] }, '123456');
+      await records.capture(privateScope, privateQuote, null);
+      quoteMutation = row => ({ ...row, message_type: 'private', group_id: undefined });
+      await acquisition.readMessage(privateScope, 'slmsg~4601', async () => {});
+      assert(await records.find(privateScope, 'slmsg~4601'));
+      await records.capture(privateScope, { ...privateQuote, messageId: 'slmsg~4602',
+        onebotParts: [{ type: 'reference', messageId: 'slmsg~4603', relation: 'quote', status: 'BODY_NOT_DELIVERED' }] }, null);
+      quoteMutation = row => ({ ...row, message_type: 'private', group_id: undefined, sender: { user_id: 999999 } });
+      await assert.rejects(acquisition.readMessage(privateScope, 'slmsg~4603', async () => {}), /QUOTE_RESPONSE_INVALID/);
+      assert(!await records.find(privateScope, 'slmsg~4603'));
+      quoteMutation = undefined;
       const first = await receive();
       assert.equal(calls.length, 0);
       const parentPage = await read({ id: first.parent, include_images: false });

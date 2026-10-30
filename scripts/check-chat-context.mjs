@@ -280,6 +280,27 @@ await assert.rejects(owner.search('赞',async()=>{}),/SNOWLUMA_CONNECTION_UNAVAI
   const detail = await tools.get('get_message_detail').action({ turn_id: turnId, context_chat: alias, id: botImage.messageId, include_images: true });
   assert(!detail.isError); assert(detail.content.some(block => block.type === 'image' && block.data === jpeg.toString('base64')));
   assert(!JSON.stringify(detail).includes('SPEAKER_ID_SENTINEL'));
+  // Ordinary quote acquisition uses the same shared-chat authorization IPC.
+  let quoteScope;
+  controller.readQuotedMessage = async (scope, id, check) => {
+    await check(); assert.equal(id, 'slmsg~4000'); quoteScope = scope; return { acquired: true };
+  };
+  await contextAccess.expandQuote({ id: 'slmsg~4000', turn_id: turnId, context_chat: alias });
+  assert.equal(quoteScope, 'group:target');
+  await assert.rejects(contextAccess.expandQuote({ id: 'slmsg~4000', turn_id: randomUUID(), context_chat: alias }), /REPLY_TURN_EXPIRED/);
+  controller.readQuotedMessage = async (_scope, _id, check) => {
+    await check(); await controller.groupAccess.update(scopeId('group:target'), row => { row.listen = false; });
+    await check(); return { acquired: true };
+  };
+  await assert.rejects(contextAccess.expandQuote({ id: 'slmsg~4000', turn_id: turnId, context_chat: alias }), /CONTEXT_TARGET_UNAVAILABLE/);
+  await controller.groupAccess.update(scopeId('group:target'), row => { row.listen = true; });
+  const privateQuoteAlias = (await session(request('list'))).items.find(row => row.kind === 'private').id;
+  controller.readQuotedMessage = async (_scope, _id, check) => {
+    await check(); await controller.chatContext.sharing(who, '/context-sharing off'); await check();
+  };
+  await assert.rejects(contextAccess.expandQuote({ id: 'slmsg~4000', turn_id: turnId, context_chat: privateQuoteAlias }), /CONTEXT_NOT_SHARED/);
+  await controller.chatContext.sharing(who, '/context-sharing on');
+  delete controller.readQuotedMessage;
   // Forward acquisition shares the same turn-local target grant, including
   // revocation during the asynchronous gateway call and private sharing changes.
   const forwardId = 'forward:' + 'f'.repeat(32); let forwardScope;
