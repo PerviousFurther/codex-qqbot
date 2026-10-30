@@ -48,8 +48,33 @@ try {
   await inbox.notify(turn, { kind: 'media_ready', media_id: 'a'.repeat(32), request_id: 'b'.repeat(32), frameCount: 4 });
   assert.equal(interrupts, 0);
   assert((await inbox.read(turn)).notices.some(notice => notice.kind === 'media_ready'));
-  await inbox.finish(turn); assert.equal(turn.guarded, false);
+  await inbox.finish(turn); assert.equal(inbox.status(turn).guarded, false);
   inbox.close();
+
+  // Backend approval holds compose without changing the manual guard, intake,
+  // or wakeups. Releasing the final hold restores the unread deadline.
+  turn = inbox.begin(options);
+  const releaseApproval = inbox.holdGuard(turn);
+  const releaseOtherApproval = inbox.holdGuard(turn);
+  inbox.guard(turn, false); // The model cannot release a backend-owned guard.
+  const beforeApprovalInterrupts = interrupts;
+  inbox.add('approval-mention', 'group_batch', async () => ({ text: 'mention' }));
+  await delay(30); assert.equal(interrupts, beforeApprovalInterrupts);
+  assert.equal(inbox.status(turn).guarded, true); assert.equal(turn.guards.has('model'), false); assert.equal(inbox.status().pendingCount, 1);
+  releaseApproval(); releaseApproval();
+  await delay(30); assert.equal(interrupts, beforeApprovalInterrupts);
+  assert.equal((await inbox.read(turn)).events[0].data.text, 'mention');
+  inbox.guard(turn, true); releaseOtherApproval();
+  inbox.add('manual-after-approval', 'message', async () => ({}));
+  await delay(30); assert.equal(interrupts, beforeApprovalInterrupts);
+  inbox.guard(turn, false);
+  await delay(30); assert.equal(interrupts, beforeApprovalInterrupts + 1);
+  inbox.close();
+  turn = inbox.begin(options);
+  const staleRelease = inbox.holdGuard(turn);
+  await inbox.finish(turn); assert.equal(turn.guards.size, 0);
+  turn = inbox.begin(options); const currentRelease = inbox.holdGuard(turn);
+  staleRelease(); assert.equal(turn.guards.size, 1); currentRelease(); inbox.close();
 
   // Failed loads retain unsupplied messages; concurrent reads serialize.
   turn = inbox.begin(options); const loading = deferred();

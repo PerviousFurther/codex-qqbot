@@ -152,9 +152,10 @@ try {
 
 
   // Real token-bound wait/status IPC and downloader, with synthetic DNS/HTTPS only.
-  const waitingTurn = bridge.bind({ id: 'waiting-token', webDomainRequest: (value, signal, statusOnly) => {
+  const waitingTurn = bridge.bind({ id: 'waiting-token', webDomainRequest: (value, signal, { operation = 'request', timeoutMs } = {}) => {
     const checkAccess = async () => { if (signal?.aborted || !active) throw new Error('REPLY_TURN_EXPIRED'); };
-    return statusOnly ? owner.status(value, checkAccess) : owner.request(value, { ...options, checkAccess });
+    if (operation === 'wait') return owner.wait(value, { checkAccess, signal, timeoutMs, holdInterruption: () => () => {} });
+    return operation === 'status' ? owner.status(value, checkAccess) : owner.request(value, { ...options, checkAccess });
   } });
   assert.equal((await callReplyBridge(bridge.path, { action: 'web_domain_status', turn_id: 'waiting-token', host: 'unrequested.example' })).code, 'TURN_ACTION_NOT_ALLOWED');
   const gate = (value, signal) => client.wait(value, 'waiting-token', signal);
@@ -197,7 +198,7 @@ try {
     assert.equal(sockets.length, 2);
     const cancelled = new AbortController();
     const stopping = assert.rejects(authorizePublicURL('https://cancel-wait.approval-example.org/',
-      { requestDomain: gate, signal: cancelled.signal }), /AbortError/);
+      { requestDomain: gate, signal: cancelled.signal }), /AbortError|REPLY_TURN_EXPIRED/);
     await until(async () => (await owner.read()).requests.some(item => item.host === 'cancel-wait.approval-example.org'));
     cancelled.abort(); await stopping;
     await assert.rejects(authorizePublicURL('https://127.0.0.1/', { requestDomain: gate }), /WEB_APPROVAL_UNAVAILABLE/);
@@ -297,9 +298,10 @@ try {
   // Initial open waits before allocating a browser. Revocation/cancellation
   // during that gate prevents launch, using the real policy and status owner.
   let launches = 0, clicks = 0;
-  const openTurn = bridge.bind({ id: 'open-token', webDomainRequest: (value, signal, statusOnly) => {
+  const openTurn = bridge.bind({ id: 'open-token', webDomainRequest: (value, signal, { operation = 'request', timeoutMs } = {}) => {
     const checkAccess = async () => { if (signal?.aborted || !active) throw new Error('REPLY_TURN_EXPIRED'); };
-    return statusOnly ? owner.status(value, checkAccess) : owner.request(value, { ...options, checkAccess });
+    if (operation === 'wait') return owner.wait(value, { checkAccess, signal, timeoutMs, holdInterruption: () => () => {} });
+    return operation === 'status' ? owner.status(value, checkAccess) : owner.request(value, { ...options, checkAccess });
   } });
   const fakeWeb = new WebSession({ eventSocket: bridge.path,
     watch: async () => ({ check: async () => {}, assertActive() {}, close: async () => {} }),
@@ -353,7 +355,7 @@ try {
       if (opts.onWebDomainRequest) {
         foregroundCapability = true;
         assert.equal((await opts.onWebDomainRequest('controller.approval-example.org')).status, 'pending');
-        assert.equal((await opts.onWebDomainRequest('controller.approval-example.org', undefined, true)).status, 'pending');
+        assert.equal((await opts.onWebDomainRequest('controller.approval-example.org', undefined, { operation: 'status' })).status, 'pending');
         opts.onDiagnostic('mcp_failed', { tool: 'open_webpage', reason: 'WEB_DOMAIN_NOT_ALLOWED' });
       } else backgroundCapability = false;
       return { pauseBrowsing: false, sharedState: null };
@@ -376,7 +378,7 @@ try {
       assert(opts.onWebDomainRequest);
       group.listen = false;
       await assert.rejects(opts.onWebDomainRequest('revoked-group.approval-example.org'), /COLLECTION_DISABLED/);
-      await assert.rejects(opts.onWebDomainRequest('revoked-group.approval-example.org', undefined, true), /COLLECTION_DISABLED/);
+      await assert.rejects(opts.onWebDomainRequest('revoked-group.approval-example.org', undefined, { operation: 'status' }), /COLLECTION_DISABLED/);
       return { pauseBrowsing: false, sharedState: null };
     };
     await service.run(groupScope, 'fixture group', await serviceStore.conversation(groupScope), { background: true, purpose: 'batch', onReply: async () => {} });
@@ -384,6 +386,92 @@ try {
     assert(!(await service.webAccessRequests.read()).requests.some(item => item.host === 'revoked-group.approval-example.org'));
 
   } finally { await service.close(); }
+
+  // A real group mention during token-bound approval waiting must remain in
+  // the same turn, without consuming the message before explicit intake.
+  const approvalStore = new Store(join(root, 'approval-mentions'));
+  const approvalScope = 'group:approval-mentions';
+  const approvalGroup = { id: scopeId(approvalScope), openid: 'approval-mentions',
+    allowed: true, listen: true, engage: true, observedAt: new Date().toISOString() };
+  let approvalRuns = 0;
+  const approvalService = new VideoController({ store: approvalStore, admins: ['fixture-admin'], adapter: {
+    reset: async () => {}, close: async () => {},
+    run: async opts => {
+      approvalRuns++;
+      await opts.onInputAccepted();
+      const token = `approval-mention-${approvalRuns}`;
+      const binding = bridge.bind({ id: token, webDomainRequest: opts.onWebDomainRequest });
+      const reader = new WebDomainClient({ eventSocket: bridge.path, scope: approvalScope, store: approvalStore });
+      const inbox = approvalService.lane(approvalScope).events;
+      try {
+        const pendingHost = `mention-${approvalRuns}.approval-example.org`;
+        const pending = reader.wait(pendingHost, token);
+        await until(() => binding.turn.contextTasks.size > 0 && inbox.active?.guards.size > 0);
+        if (approvalRuns === 2) {
+          const canceled = assert.rejects(pending, /WEB_APPROVAL_CANCELLED|REPLY_TURN_EXPIRED/);
+          await approvalService.stopConversation(approvalScope);
+          await canceled;
+          assert(opts.signal.aborted); return { pauseBrowsing: false, sharedState: null };
+        }
+        await approvalService.groupRuntime.observe({ kind: 'group', groupOpenid: approvalGroup.openid,
+          senderId: 'fixture-member', messageId: 'mention-during-approval', requestId: 'mention',
+          content: 'new question', botMentioned: true, timestamp: new Date().toISOString() });
+        await until(() => inbox.status().pendingCount === 1);
+        await delay(60); // Three synthetic unread-message deadlines.
+        assert.equal(opts.signal.aborted, false); assert.equal(inbox.active.guards.has('model'), false);
+        assert.equal((await approvalService.groupContext.batchStatus(approvalScope)).pendingCount, 1);
+        const request = (await approvalService.webAccessRequests.read()).requests.find(item => item.host === pendingHost);
+        await approvalService.webAccessRequests.handle('c2c:fixture-admin', `/web-access allow ${request.id}`);
+        assert.equal(await pending, 'approved'); assert.equal(inbox.active.guards.size, 0);
+        const input = await opts.onEvents();
+        assert(input.events[0].data.messages.some(item => item.messageId === 'mention-during-approval'));
+        assert.equal((await approvalService.groupContext.batchStatus(approvalScope)).pendingCount, 0);
+        assert.equal(opts.signal.aborted, false);
+      } finally { await binding.close(); }
+      return { pauseBrowsing: false, sharedState: null };
+    },
+  } });
+  approvalService.groupScheduler.close();
+  approvalService.notifyAdmins = async report => { await report.beforeSend?.(); };
+  approvalService.lane(approvalScope).events.graceMs = 20;
+  await approvalStore.write(approvalService.groupAccess.path(approvalGroup.id), approvalGroup);
+  configureWebAccess(approvalStore.root);
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) await approvalService.run(approvalScope, 'approval fixture',
+      await approvalStore.conversation(approvalScope), { background: true, purpose: 'batch', onReply: async () => {} });
+    assert.equal(approvalRuns, 2);
+  } finally { await approvalService.close(); configureWebAccess(root); }
+
+  // Closing the IPC binding aborts and awaits an active approval wait.
+  let disconnectedHold = 0;
+  const disconnectTurn = bridge.bind({ id: 'disconnect-wait', webDomainRequest: (value, signal,
+    { operation = 'request', timeoutMs } = {}) => {
+    const checkAccess = async () => { if (signal?.aborted) throw new Error('WEB_APPROVAL_CANCELLED'); };
+    if (operation === 'wait') return owner.wait(value, { checkAccess, signal, timeoutMs,
+      holdInterruption: () => { disconnectedHold++; return () => { disconnectedHold--; }; } });
+    return owner.request(value, { ...options, checkAccess });
+  } });
+  const disconnectWait = client.wait('disconnect-hold.approval-example.org', 'disconnect-wait');
+  const disconnected = assert.rejects(disconnectWait, /WEB_APPROVAL_CANCELLED|REPLY_TURN_EXPIRED/);
+  await until(() => disconnectedHold === 1);
+  await disconnectTurn.close(); await disconnected; assert.equal(disconnectedHold, 0);
+
+  // Timeout, denial and source revocation all release their backend hold.
+  for (const outcome of ['timeout', 'denied', 'revoked']) {
+    const pendingHost = `${outcome}-hold.approval-example.org`;
+    await owner.request(pendingHost, options);
+    const signal = new AbortController(); let held = 0; let revoked = false;
+    const waiting = owner.wait(pendingHost, { signal: signal.signal, timeoutMs: outcome === 'timeout' ? 20 : 1000,
+      checkAccess: async () => { if (revoked) throw new Error('COLLECTION_DISABLED'); },
+      holdInterruption: () => { held++; return () => { held--; }; } });
+    const result = outcome === 'revoked' ? assert.rejects(waiting, /COLLECTION_DISABLED/) : waiting;
+    await until(() => held === 1);
+    if (outcome === 'denied') await decide(pendingHost, 'deny');
+    if (outcome === 'revoked') revoked = true;
+    const value = await result;
+    if (outcome !== 'revoked') assert.equal(value.status, outcome);
+    assert.equal(held, 0);
+  }
 
   // Notification uses the ordinary delivery entry, text before buttons; target
   // administrator revocation between those submissions prevents the keyboard.
