@@ -106,6 +106,9 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
     const client = new FakeClient(); const delivered = [], queued = [];
     const c = new VideoController({ store: new Store(join(root, 'snow-channel')), admins: ['sl~123456~654321'],
       adapter: { reset: async () => {}, close: async () => {} } });
+    // This fixture checks channel intake and UI, not timed model execution.
+    // Collection still registers groups; synthetic notices must not start jobs.
+    c.groupScheduler.close();
     const channel = new SnowLumaChannel({account:'123456',wsToken:'fixture',controller:c,client,
       transport:{send:async(target,body,guards)=>{await guards.beforeCommit();guards.onDispatch();delivered.push({target,body});return {id:'1'};}}});
     try {
@@ -217,12 +220,36 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
       assert(!actions.some(item => item.command.startsWith('/action ')));
       assert(actions.every(item => !item.command.includes(group.id)));
       assert.equal(queued.length, queuedBeforeMenus + 4);
-      // QQ group administrators do not acquire private bot-management rights.
+      // Slash text and the model shortcut are ordinary collected group input,
+      // including from a bound administrator or a QQ group owner.
       const beforeDenied = delivered.length;
-      await channel.receive({ ...event, message_type: 'group', group_id: 777777, message_id: menuId++,
-        sender: { role: 'owner' }, message: [{ type: 'text', data: { text: '/settings' } }] });
-      assert(delivered.slice(beforeDenied).some(item => item.body.text === '这个请求无法在当前对话中处理。'));
+      const pendingBeforeCommands = (await c.groupContext.batchStatus('group:sl~123456~777777')).pendingCount;
+      const taskBlockedBeforeCommands = (await c.groupAccess.read(group.id)).taskBlocked;
+      for (const text of ['/help', '/settings', '/unknown-fixture', '/files current view #999999', '/stop', '切换模型']) {
+        const messageId = menuId++;
+        await channel.receive({ ...event, message_type: 'group', group_id: 777777, message_id: messageId,
+          user_id: messageId % 2 ? 654321 : 999999,
+          sender: { role: 'owner' }, message: [{ type: 'text', data: { text } }] });
+        const record = await c.messageRecords.find('group:sl~123456~777777', `slmsg~${messageId}`);
+        assert(record.components.some(part => part.type === 'text' && part.text === text));
+      }
+      assert.equal(delivered.length, beforeDenied);
+      assert.equal((await c.groupContext.batchStatus('group:sl~123456~777777')).pendingCount, pendingBeforeCommands + 6);
+      assert.equal((await c.groupAccess.read(group.id)).taskBlocked, taskBlockedBeforeCommands);
       assert.equal(queued.length, queuedBeforeMenus + 4);
+      // Ordinary private recipients receive the original text in the model
+      // queue, with no command UI, reference lookup or sharing mutation.
+      const privateBefore = queued.length;
+      for (const text of ['/help', '/settings', '/unknown-fixture', '/files current view #999999', '/context-sharing on', '切换模型']) {
+        await channel.receive({ ...event, user_id: 999999, message_id: menuId++, message: [{ type: 'text', data: { text } }] });
+        assert.equal(queued.at(-1).text, text); assert.equal(queued.at(-1).who.admin, false);
+      }
+      assert.equal(queued.length, privateBefore + 6); assert.equal(delivered.length, beforeDenied);
+      assert.equal((await c.adminSettings.read('c2c:sl~123456~999999')).shareContext, false);
+      // Administrator private shortcuts still render menus before inference.
+      const adminBefore = queued.length;
+      await channel.receive({ ...event, message_id: menuId++, message: [{ type: 'text', data: { text: '切换模型' } }] });
+      assert.equal(queued.length, adminBefore); assert(delivered.length > beforeDenied);
       let notices=0; c.groupLifecycle.handle=async value=>{notices++;assert.equal(value.groupId,'sl~123456~777777');assert.equal(value.at,1000);};
       // Pokes use the ordinary private queue; denied notices stay silent. Group
       // interactions are collected without entering that private queue.
@@ -457,7 +484,7 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
   await controller.messages.handle(groupMessage, async () => { commandReplies++; });
   assert.equal(calls, 0); assert.equal(commandReplies, 0);
   await controller.messages.handle({ ...groupMessage, messageId: 'direct-command', content: '/help' }, async () => { commandReplies++; });
-  assert.equal(calls, 0); assert.equal(commandReplies, 1);
+  assert.equal(calls, 0); assert.equal(commandReplies, 0);
   await assert.rejects(controller.requests.enqueue({ who: { scope, private: false } }), /FOREGROUND_PRIVATE_REQUIRED/);
   const checkpoint = { threadId: 'old-thread', model: 'fixture-model', seen: ['seen'], reasoningEffort: 'low' };
   await controller.run(scope, 'fixture request', checkpoint);

@@ -36,7 +36,7 @@ try {
   await assert.rejects(controller.fileManagement.handle('c2c:other', '/files'), /ADMIN_ACCESS_REQUIRED/);
   let denied;
   await controller.commands.dispatch({ who: { scope: group, admin: true, private: false }, text: '/files shared', reply: async value => { denied = value; } });
-  assert.equal(typeof denied, 'string'); assert(!denied.includes('shared public note'));
+  assert.equal(denied, undefined);
   const groupList = await handle(`/files ${groupId}`);
   let groupView = await handle(select(groupList, 'group.txt'));
   assert(groupView.text.includes('GROUP_CONTENT'));

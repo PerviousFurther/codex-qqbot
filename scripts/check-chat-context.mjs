@@ -68,14 +68,17 @@ try {
   await assert.rejects(reader(request('read', { target: 'group:target' })), /CONTEXT_TARGET_UNAVAILABLE/);
   await assert.rejects(reader(request('read', { target, since: 'invalid' })), /CONTEXT_QUERY_INVALID/);
   assert.deepEqual(await controller.groupContext.batchStatus('group:target'), batchBefore);
-  // Private sharing is self-service and off by default; group callers cannot toggle it.
+  // Sharing stays off by default. Ordinary private slash text cannot toggle it;
+  // retained opt-ins and owner-level revision checks remain readable.
   const who = { scope: 'c2c:person', private: true, admin: false };
   assert.equal((await controller.adminSettings.read(who.scope)).shareContext, false);
   await controller.chatContext.sharing({ scope: source, private: false }, '/context-sharing on');
   assert.equal((await controller.adminSettings.read(who.scope)).shareContext, false);
   const replies = [];
   await controller.commands.dispatch({ who, text: '/context-sharing on', reply: async value => replies.push(value) });
-  assert.equal(replies.length, 1); assert(replies[0].text.includes('包括群聊'));
+  assert.equal(replies.length, 0);
+  assert.equal((await controller.adminSettings.read(who.scope)).shareContext, false);
+  assert((await controller.chatContext.sharing(who, '/context-sharing on')).text.includes('包括群聊'));
   await controller.adminSettings.update(who.scope, settings => { settings.toolMonitor = true; });
   assert.equal((await controller.adminSettings.read(who.scope)).shareContext, true);
   directory = await reader(request('list'));

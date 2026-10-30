@@ -43,7 +43,7 @@ try {
   await assert.rejects(c.conversationMaintenance.handle('c2c:other', '/memory list'), /ADMIN_ACCESS_REQUIRED/);
   let denied;
   await c.commands.dispatch({ who: { scope, admin: true, private: false }, text: '/memory list', reply: async value => { denied = value; } });
-  assert.equal(typeof denied, 'string');
+  assert.equal(denied, undefined);
   const longBody = '字'.repeat(1050) + '😀'.repeat(60);
   const long = await capture(admin, 'long', longBody);
   const longDetail = await handle(`/memory view ${Buffer.from(long.messageId).toString('base64url')}`);

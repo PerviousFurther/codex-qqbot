@@ -58,7 +58,7 @@ try {
   await assert.rejects(owner.handle('group:fixture-admin', `/web-access allow ${first.id}`), /ADMIN_ACCESS_REVOKED/);
   const commands = new BotCommands(controller); const replies = [];
   await commands.dispatch({ text: `/web-access allow ${first.id}`, who: { private: false, admin: true, scope: 'group:fixture-admin' }, reply: async value => replies.push(value) });
-  assert.equal((await owner.read()).approved.length, 0); assert.equal(replies.length, 1);
+  assert.equal((await owner.read()).approved.length, 0); assert.equal(replies.length, 0);
   const menu = await controller.commandReferences.prepare('c2c:fixture-admin', notices[0].buttons);
   const allow = menu.rows[0][0].command;
   assert(/^\/web-access allow #[1-9]\d*$/.test(allow));

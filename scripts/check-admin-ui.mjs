@@ -42,7 +42,11 @@ try {
   const menus = new Map();
   const render = async (text, who = { scope, admin: true, private: true }) => {
     const responses = [];
-    assert(await controller.commands.dispatch({ text, who, message: { senderId: 'operator' }, reply: async value => responses.push(value) }));
+    const handled = await controller.commands.dispatch({ text, who, message: { senderId: 'operator' }, reply: async value => responses.push(value) });
+    if (!(who.admin && who.private)) {
+      assert.equal(handled, false); assert.equal(responses.length, 0); return;
+    }
+    assert(handled);
     assert.equal(responses.length, 1, text);
     return responses[0];
   };
@@ -122,7 +126,7 @@ try {
     { label: '允许回复', command: `/group allow ${id}` },
   ]] });
   assert.equal(await render(deniedMenu.rows[0][0].command, { scope: groupScope, admin: false, private: false }),
-    '这个请求无法在当前对话中处理。');
+    undefined);
   const invalidReference = await render('/files current view #999999');
   assert(invalidReference.includes('不存在'));
   assert((await render('/action 1')).text.includes('未识别'));
@@ -233,7 +237,7 @@ try {
   assert.deepEqual(await store.conversation(scope), beforeCheckpoint);
   for (const who of [{ scope: 'c2c:other', admin: false, private: true }, { scope: groupScope, admin: true, private: false }]) {
     for (const command of ['/settings', '/settings toolMonitor on', `/group tool-monitor-on ${id}`, '/debug', '/groups', `/group view ${id}`]) {
-      const rejected = await render(command, who); assert.equal(typeof rejected, 'string'); assert(!rejected.file);
+      assert.equal(await render(command, who), undefined);
     }
   }
   for (const command of ['/debug details', `/debug group ${id}`, `/group platform ${id}`, '/settings more', '/settings details on', '/settings progress on']) {
