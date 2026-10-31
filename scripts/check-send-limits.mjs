@@ -13,7 +13,7 @@ import { Store } from '../lib/store.mjs';
 import { scopeId } from '../lib/policy.mjs';
 import { VideoController } from '../lib/controller.mjs';
 import { ChatDelivery } from '../lib/chat-delivery.mjs';
-import { DeliveryDiagnostics } from '../lib/delivery-errors.mjs';
+import { DeliveryDiagnostics, deliveryFailure } from '../lib/delivery-errors.mjs';
 import { ChatResponse } from '../lib/chat-response.mjs';
 import { ConversationRequests } from '../lib/conversation-requests.mjs';
 import { GroupPush } from '../lib/group-push.mjs';
@@ -22,6 +22,28 @@ import { ReplyBridge, callReplyBridge } from '../lib/reply-bridge.mjs';
 import { SerialQueue } from '../lib/serial-queue.mjs';
 import { registerReplyTools } from '../lib/tools/replies.mjs';
 import { resolveReplyInteraction } from '../lib/reply-interaction.mjs';
+
+// Boundary decisions must agree across waiting replies and background file jobs.
+// Lifecycle-specific cancellation/stop differences are intentional and explicit.
+for (const path of ['reply', 'file', 'foreground', 'group_reply', 'group_push', 'routed_reply', 'routed_file']) {
+  for (const [error, kind, endTurn] of [
+    [new Error('QQ_RATE_LIMITED'), 'rate_limited', false],
+    [Object.assign(new Error('SDK_REJECTED'), { httpStatus: 429 }), 'rate_limited', false],
+    [Object.assign(new Error('SDK_TIMEOUT'), { delivery: 'uncertain', transportStage: 'submit' }), 'unconfirmed', true],
+  ]) {
+    const decision = deliveryFailure(error, { path, reserved: true });
+    assert.equal(decision.kind, kind); assert.equal(decision.endTurn, endTurn); assert.equal(decision.stopTasks, false);
+  }
+}
+for (const path of ['group_reply', 'group_push', 'routed_file']) {
+  assert.equal(deliveryFailure(new Error('REPLY_TURN_EXPIRED'), { path, reserved: true }).stopTasks, false);
+  assert.equal(deliveryFailure(new Error('SDK_FAILED'), { path, reserved: true }).stopTasks, true);
+}
+assert.equal(deliveryFailure(new Error('SDK_FAILED'), { path: 'routed_reply' }).stopTasks, false);
+assert.equal(deliveryFailure(new Error('SDK_FAILED'), { path: 'routed_reply', reserved: true }).stopTasks, true);
+assert.equal(deliveryFailure(new Error('STATE_FAILED'), { path: 'group_reply', phase: 'state' }).reason, 'GROUP_REPLY_STATE_WRITE_FAILED');
+assert.equal(deliveryFailure(new Error('PRIVATE body https://example.invalid/token')).reason, 'QQ_REPLY_FAILED');
+assert.throws(() => deliveryFailure(new Error('FAILED'), { path: 'unknown' }), /DELIVERY_PATH_INVALID/);
 
 const root = await mkdtemp(join(tmpdir(), 'watch-send-limits-'));
 const store = new Store(root);
@@ -487,6 +509,48 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   } finally { release(); releaseSubmit?.(); await binding.close(); await fileBridge.close(); inbox.close(); await records.close(); await rm(temporary, { recursive: true, force: true }); }
 }
 console.log('Async file sends: MCP/IPC jobs, concurrent group chat, private/group upload, acceptance archive, idempotency and stale-file failure passed.');
+
+// Both interfaces apply the same turn decision, preserve idempotency, and allow
+// a fresh turn after failure. Only a tagged first-part image error is explainable.
+for (const [error, replyContinues, fileContinues] of [
+  [new Error('QQ_RATE_LIMITED'), true, true],
+  [Object.assign(new Error('SDK_TIMEOUT'), { delivery: 'uncertain', transportStage: 'submit' }), false, false],
+  [Object.assign(new Error('SDK_TIMEOUT'), { delivery: 'not_submitted', transportStage: 'upload' }), false, false],
+  [new Error('UNKNOWN_DELIVERY'), false, false],
+  [new Error('IMAGE_TOO_LARGE'), false, false],
+  [Object.assign(new Error('IMAGE_TOO_LARGE'), { replyNotSubmitted: true }), true, false],
+]) {
+  for (const file of [false, true]) {
+    const fixture = new ReplyBridge(); let attempts = 0; const notices = [];
+    const send = async () => { if (++attempts === 1) throw error; };
+    const binding = fixture.bind({ id: randomUUID(), send, sendFile: send, mediaEvent: event => notices.push(event) });
+    const args = file
+      ? { turn_id: binding.turn.id, action: 'send_file', operation: 'start', request_id: randomUUID(), file_name: 'fixture.txt' }
+      : { turn_id: binding.turn.id, part_id: 1, text: 'one attempt' };
+    try {
+      if (file) {
+        assert.equal(fixture.dispatch(args).status, 'pending');
+        await binding.turn.files.queue.idle;
+        assert.equal(fixture.dispatch(args).status, 'failed');
+        assert.equal(notices.length, 1); assert.equal(notices[0].kind, 'file_send_failed');
+      } else {
+        await assert.rejects(fixture.dispatch(args), result => result === error);
+        await assert.rejects(fixture.dispatch(args), result => result === error);
+      }
+      assert.equal(attempts, 1); assert.equal(binding.turn.answerSent, 0);
+      const continues = file ? fileContinues : replyContinues;
+      assert.equal(binding.turn.failed, !continues);
+      const next = () => fixture.dispatch({ turn_id: binding.turn.id, part_id: file ? 1 : 2, text: 'next part' });
+      if (continues) await next();
+      else await assert.rejects(next(), /REPLY_TURN_EXPIRED/);
+      assert.equal(attempts, continues ? 2 : 1);
+    } finally { await binding.close(); }
+    const fresh = fixture.bind({ id: randomUUID(), send });
+    try { await fixture.dispatch({ turn_id: fresh.turn.id, part_id: 1, text: 'new turn' }); }
+    finally { await fresh.close(); }
+  }
+}
+console.log('Shared delivery decisions: reply/file parity, upload versus submission, first-part image exception, no replay and fresh-turn recovery passed.');
 
 // File status stays distinct from send_reply, with terminal/429/cleanup semantics.
 {

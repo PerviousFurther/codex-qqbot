@@ -140,6 +140,8 @@ Codex reuses a process/thread per live conversation, with two cached processes b
 
 Use syntax/import, tool-schema/policy, configuration and in-memory SQL checks plus relevant offline `scripts/check-*.mjs` fixtures. These use synthetic data/fake model and QQ transports; report only checks actually run. `scripts/check-runtime.mjs` is an online Codex/browser probe, not routine static validation. Do not automatically call models, send QQ messages, launch browsers/login/downloads, inspect real chat bodies, clear data or restart services for testing. Live QQ behavior is validated by the user.
 
+Waiting `send_reply` calls and asynchronous `send_file` jobs share the delivery-failure decisions in `delivery-errors.mjs`. Explicit rate limits leave the turn active; backend-tagged unconfirmed submissions end only the source turn; ordinary failures retain the existing stop policy. Separate queues, file completion notices, recipient authorization, no-replay guarantees and accepted-reply archival remain. See [architecture](docs/architecture.md#channel-boundary-and-conversation-execution) for lifecycle-specific cancellation and reservation rules.
+
 The explicitly invoked offline all-chat cleanup requires the service stopped and `scripts/clear-chat-records.mjs --all --offline`. It removes scoped chat/media/workspaces and isolated service Codex history while preserving credentials, permissions/preferences, model/effort, persona, role state, shared notes and video facts. Never target host developer Codex storage or delete the runtime volume; see HANDOFF for operator commands.
 
 ## QQ process memory recovery

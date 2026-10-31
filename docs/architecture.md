@@ -94,6 +94,7 @@ Message consumers select stream stages directly. Tool actions return an ordered 
 | `group-replies.mjs` | Per-turn automatic-speech state, owned reservation and per-message rechecks | Enabling switches or creating model tasks |
 | `chat-response.mjs` | One foreground request's output order, command responses and completion | Starting a model task |
 | `chat-delivery.mjs` | One `send(scope, content, options)` entry for text/media/files/buttons/interactions, access/commit guards, acceptance archival and typed transport errors | Choosing whether a background group may speak |
+| `delivery-errors.mjs` | Pure delivery-failure decisions shared by waiting replies/file jobs and group/routed paths; fixed diagnostic metadata | Transport submission, access grants, state mutation or resource cleanup |
 
 `VideoController.run` loads group configuration directly from the group conversation scope. It must not rely on an earlier scheduler/settings action having copied a group ID or owner into an in-memory lane. That persisted record determines the preference owner, model context and available background reply tools.
 
@@ -104,6 +105,19 @@ Message consumers select stream stages directly. Tool actions return an ordered 
 The official SDK, its inbound event adapter, private menu/keyboard encoder, media/file API calls, group reception-state query and passive-quota continuation policy are removed. The project retains old message codecs and scoped storage so existing originals, attachments, quotes and nested records remain readable without migration or deletion. Transport caches do not replace those records.
 
 `ChatDelivery` accepts an injected `transport(target, content, guards)` function; construction requires a real function. The transport owns platform encoding, acquisition/upload and submission. It must await `guards.beforeCommit()` after any preparation/upload and immediately before submission, then call `onDispatch()` at the actual submission boundary. The common owner checks scope/reply metadata, authorization, cancellation and media/file access, and archives only accepted substantive messages. `ChatResponse` serializes one request's output without official-bot quotas. `DeliveryDiagnostics` exposes fixed metadata only; protocol-specific business-code interpretation belongs to `SnowLumaTransport`. Existing `QQ_RATE_LIMITED`/`QQ_REPLY_FAILED` identifiers remain the internal reply IPC contract, without calling an official API.
+
+`delivery-errors.mjs` owns the pure `deliveryFailure(error, context)` decision shared by `ReplyBridge`, `ChatResponse`, `GroupReplies`, `GroupPush`, `ReplyRouting`, `ChatDelivery`, `ConversationRequests` and controller cancellation/reporting. Its result contains `kind`, bounded `reason`, `endTurn` and `stopTasks`. Context supplies the existing lifecycle path, delivered multipart count, group phase and destination-reservation ownership; it grants no access and performs no I/O. Callers apply the decision through their existing state, reservation, notification and cleanup owners. The bridge applies the same turn-failure function to waiting replies and background file jobs; queues and job/status interfaces remain separate.
+
+| Observed outcome | Current turn | Future destination tasks |
+| --- | --- | --- |
+| QQ acceptance | Retain acceptance; archive through `ChatDelivery` | Unchanged on successful completion; existing reservation/state-cleanup failure handling remains |
+| Explicit HTTP/channel 429 | Continue without replaying the rejected attempt | Unchanged; release owned reservations |
+| Backend-tagged uncertainty after submission | End the source turn; no replay or inferred acceptance | Unchanged; release owned reservations and report privately |
+| Ordinary/unknown failure, including upload failure before submission | End the sending series | Existing group/routed stop policy, based on path and reservation ownership |
+| Existing cancellation/access/stop result | End the affected series | Preserve the path's existing cancellation contract and saved stops |
+| Controller-tagged `IMAGE_TOO_LARGE`, with no submessage delivered | `send_reply` may submit a next-part explanation | Unchanged; file jobs and partially delivered replies remain terminal |
+
+Cancellation sets are centralized but intentionally path-specific: foreground expiry, group reply scheduling/authorization stops, content-push stops and routed-file cancellation retain their previous contracts. Routed text failures stop destination tasks only after owning a destination reservation; routed files also cover preparation failures. The policy never retries, enables a feature, clears a saved stop or modifies an epoch. Transport normalization remains in `SnowLumaTransport`; platform acceptance and archival remain at `ChatDelivery`. `scripts/check-send-limits.mjs` covers reply/file decision parity and consumer behavior, alongside the existing routing, multipart, group, lifecycle and feedback checkpoints.
 
 `GroupLifecycle.handle({groupId, joined, at})` consumes normalized, authenticated membership evidence; `at` is milliseconds. `SnowLumaChannel` supplies it for authenticated membership notices about the logged-in bot account. Persisted departure reconciliation and scoped cleanup remain available, while official event-name/raw-payload decoding is removed. `group-label.mjs` owns untrusted display labels without network queries; group settings no longer refresh official metadata or reception modes.
 
