@@ -88,6 +88,11 @@ for (const [name, kind, extension] of [['SECRET_NAME.PNG', 'image'], ['SECRET_NA
 }
 assert(!JSON.stringify(toolUpdates).includes('SECRET'));
 assert(!JSON.stringify(updates).includes('fileExtension'));
+const localMarkdown = { type: 'mcpToolCall', server: 'video', id: 'local-markdown', tool: 'save_file',
+  arguments: { area: 'workspace', name: 'LOCAL.md' } };
+f.notify('item/started', { item: localMarkdown });
+assert.equal(toolUpdates.at(-1).memoryNote, undefined); assert.equal(toolUpdates.at(-1).fileKind, 'text');
+f.notify('item/completed', { item: { ...localMarkdown, result: { content: [] } } });
 const beforeFinal = toolUpdates.length;
 f.notify('item/started', { item: { type: 'agentMessage', phase: 'final_answer' } });
 f.complete(); await running;

@@ -61,7 +61,7 @@ try {
   assert(!JSON.stringify(sent).includes('PRIVATE_'));
   assert(!JSON.stringify(sent).includes('正在准备回复'));
   const noteUpdates = new RequestUpdates({ toolMonitor: true }, feedback);
-  for (const [name, label] of Object.entries({ list_files: '查找笔记', read_file: '读取笔记', save_file: '保存笔记', delete_file: '删除笔记' })) {
+  for (const [name, label] of Object.entries({ list_files: '查找共享记忆', read_file: '读取共享记忆', save_file: '保存共享记忆', delete_file: '删除共享记忆' })) {
     noteUpdates.update({ kind: 'tool', name, memoryNote: true });
     for (const status of ['completed', 'failed', 'interrupted']) noteUpdates.update({ kind: 'tool-result', name, memoryNote: true, status, elapsedMs: 100 });
     await noteUpdates.pending;

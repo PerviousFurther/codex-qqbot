@@ -1,6 +1,6 @@
 // Offline only: disposable files and fake model/transport; never reads runtime chats.
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, symlink, link, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, symlink, link, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../lib/store.mjs';
@@ -21,6 +21,16 @@ try {
   const a = new MemoryFiles(store, scope); const b = new MemoryFiles(store, 'c2c:admin');
   assert.deepEqual((await a.list()).files.map(row => row.name), ['AGENTS.md']);
   assert.equal(await readFile(join(root, 'memory', 'AGENTS.md'), 'utf8'), MEMORY_INSTRUCTIONS);
+  // Existing seeded guides remain byte-for-byte intact; model/operator reads
+  // use the current shipped memory guidance through the normal file boundary.
+  const oldGuide = '# Old guide\nOnly formal public notes.\n';
+  await writeFile(join(root, 'memory', 'AGENTS.md'), oldGuide);
+  assert.equal(await a.readText('AGENTS.md'), MEMORY_INSTRUCTIONS);
+  assert.equal((await b.read('AGENTS.md')).content, MEMORY_INSTRUCTIONS);
+  assert.equal(await readFile(join(root, 'memory', 'AGENTS.md'), 'utf8'), oldGuide);
+  assert.equal((await a.list()).files.find(file => file.name === 'AGENTS.md').bytes, Buffer.byteLength(MEMORY_INSTRUCTIONS));
+  await a.write('group-experiences.md', '# Group recollections\nAster joked about being a dragon. Aster is a conversational alias, not a verified identity.\n');
+  assert((await b.read('group-experiences.md')).content.includes('Aster joked'));
   await a.write('knowledge.md', '# Useful public knowledge');
   assert.equal((await b.read('knowledge.md')).content, '# Useful public knowledge');
   await assert.rejects(b.write('knowledge.md', 'replacement'), /WORKSPACE_FILE_EXISTS/);
@@ -62,7 +72,7 @@ try {
     } else {
       assert.deepEqual(aliases, ['current', 'admin:1']);
       if (phase === 'revoked') {
-        await assert.rejects(options.onReply('help', 'admin:1'), /GROUP_SENDING_PAUSED/);
+        await assert.rejects(options.onReply('help', 'admin:1'), /ENGAGE_DISABLED/);
       } else await options.onReply('help', 'admin:1');
     }
     checked.push(phase);

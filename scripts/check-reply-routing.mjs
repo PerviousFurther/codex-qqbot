@@ -32,6 +32,10 @@ const adapter = { reset: async () => {}, close: async () => {}, run: async optio
     await part(1, groupAlias('one')); await part(2, groupAlias('two')); await part(3, privateAlias('person'));
     assert.equal(binding.turn.answerSent, 0); assert.equal(binding.turn.routedSent, 3);
     // Routed sends do not count as current-chat sends.
+  } else if (phase === 'unconfirmed') {
+    await assert.rejects(part(1, groupAlias('two')), /QQ_SEND_UNCONFIRMED/);
+    assert(options.signal.aborted); assert(binding.turn.failed);
+    await assert.rejects(part(2, 'current'), /REPLY_TURN_EXPIRED/);
   } else if (phase === 'partial-failure') {
     await part(1, groupAlias('one'));
     await assert.rejects(part(2, groupAlias('two')), /FIXTURE_SEND_FAILED/);
@@ -68,7 +72,9 @@ try {
   controller.sendRoutedReply = async (target, text, active, beforeSend, media, beforeCommit) => {
     await beforeSend(); await mutation?.(target); await media?.assertAccess(); await beforeCommit();
     await assertDeliveryAccess(target, controller, active);
-    if (target === failTarget) throw new Error('FIXTURE_SEND_FAILED');
+    if (target === failTarget) throw phase === 'unconfirmed'
+      ? Object.assign(new Error('SNOWLUMA_TIMEOUT'), { delivery: 'uncertain', transportStage: 'submit', transportCode: 'TIMEOUT' })
+      : new Error('FIXTURE_SEND_FAILED');
     sent.push({ target, text, media: !!media });
   };
   const reset = async next => {
@@ -84,6 +90,15 @@ try {
   assert.equal(result.replyRoutedSent, 3); assert.equal(result.replyAnswerSent, 0);
   assert.deepEqual(sent.map(row => row.target), ['group:one', 'group:two', 'c2c:person']); assert.deepEqual(current, []);
   assert(sent.every(row => row.text.endsWith('same public announcement')));
+  phase = 'unconfirmed'; failTarget = 'group:two';
+  const sourceEpoch = controller.lane('group:source').epoch;
+  assert.equal(await run('batch'), undefined);
+  assert.equal(controller.lane('group:source').epoch, sourceEpoch);
+  assert(!(await controller.groupAccess.read(scopeId('group:source'))).taskBlocked);
+  assert(!(await controller.groupAccess.read(scopeId('group:two'))).taskBlocked);
+  assert.equal((await controller.groupAccess.read(scopeId('group:two'))).pushPending, false);
+  phase = 'broadcast'; failTarget = null; sent = []; current = [];
+  assert.equal((await run('batch')).replyRoutedSent, 3);
   await reset('warmup'); await run('warmup'); assert.equal(sent.length, 0);
   await reset('partial-failure'); failTarget = 'group:two'; await run('batch');
   assert.deepEqual(sent.map(row => row.target), ['group:one']);
@@ -94,7 +109,7 @@ try {
   await run('batch'); assert.deepEqual(sent.map(row => row.target), ['c2c:person', 'c2c:operator']);
   assert.equal((await controller.replyContacts.get('c2c:person')).blocked, false);
   await reset('media'); await run('batch'); assert.equal(sent.length, 1); assert.equal(sent[0].media, true);
-  assert.deepEqual(checked, ['broadcast', 'warmup', 'partial-failure', 'target-revoked', 'private-disabled', 'media']);
+  assert.deepEqual(checked, ['broadcast', 'unconfirmed', 'broadcast', 'warmup', 'partial-failure', 'target-revoked', 'private-disabled', 'media']);
 
   // Ordinary private input can be a signal, and known private recipients are
   // removed from routing immediately on blocking/clearing or access revocation.

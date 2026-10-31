@@ -162,6 +162,27 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   assert(events.some(event => event.state === 'group_reply_rejected'));
   assert(!events.some(event => event.state === 'group_push_failed'));
 
+  const unconfirmed = () => Object.assign(new Error('SNOWLUMA_TIMEOUT'), {
+    delivery: 'uncertain', transportStage: 'submit', transportCode: 'TIMEOUT',
+  });
+  const uncertainSender = publisher.replies(id, 'chat', { requestId: 'uncertain', scope, isActive: () => true, stopReason: () => 'STOPPED' });
+  rejectNext = unconfirmed();
+  await assert.rejects(uncertainSender.sendPart('one uncertain submission', () => true), error => error.message === 'QQ_SEND_UNCONFIRMED' && error.delivery === 'uncertain');
+  const afterUncertain = calls.length;
+  await assert.rejects(uncertainSender.sendPart('never compensate', () => true), /GROUP_REPLY_SERIES_STOPPED/);
+  assert.equal(calls.length, afterUncertain);
+  assert(events.some(event => event.state === 'group_reply_unconfirmed'));
+  assert(!events.some(event => event.state === 'group_push_failed'));
+  group = await controller.groupAccess.read(id);
+  assert(!group.taskBlocked); assert.equal(group.pushPending, false); assert.equal(group.pushOwner, undefined);
+  const nextSender = publisher.replies(id, 'chat', { requestId: 'next', scope, isActive: () => true, stopReason: () => 'STOPPED' });
+  await nextSender.sendPart('new input, fresh turn', () => true);
+  assert.equal(nextSender.sent, 1);
+  rejectNext = unconfirmed();
+  await assert.rejects(routing.send(`group:${id}`, 'uncertain routed submission'), /QQ_SEND_UNCONFIRMED/);
+  group = await controller.groupAccess.read(id); assert(!group.taskBlocked); assert.equal(group.pushPending, false);
+  await routing.send(`group:${id}`, 'fresh routing attempt');
+
   const response = new ChatResponse({ message: { kind: 'group', groupOpenid: 'fixture', requestId: 'current',
     replyTarget: { ...target, msgId: 'incoming' } }, delivery, debug: { record() {} }, onState() {} });
   bridge = await ReplyBridge.open(); const turnId = randomUUID();
@@ -337,11 +358,12 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   await assert.rejects(resolveReplyFile(scope, '../escape.txt', fileStore, () => true), /WORKSPACE_/);
   const calls = []; let chunk, uploadGate, signalUpload, uploadSeen, submitGate, signalSubmit, releaseSubmit;
   const hold = () => { uploadGate = new Promise(resolve => { release = resolve; }); uploadSeen = new Promise(resolve => { signalUpload = resolve; }); };
-  let release; hold();
+  let release; hold(); let unconfirmedFile = false;
   const transport = new SnowLumaTransport({ account: '123456', url: 'http://snowluma:3000/', token: 'synthetic',
     fetch: async (_url, init) => {
       const { action, params } = JSON.parse(init.body); calls.push({ action, params });
       let data = { message_id: 42 };
+      if (action === 'upload_group_file' && unconfirmedFile) throw new SnowLumaTimeoutError('PRIVATE_TIMEOUT', 30000);
       if (action === 'upload_group_file' && submitGate) { signalSubmit(); await submitGate; }
       if (action === 'upload_file_stream') {
         if (!params.is_complete) { chunk = params; signalUpload(); await uploadGate; }
@@ -436,6 +458,32 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
     assert.equal(binding.turn.failed, true); assert.equal(group.taskBlocked, 'SEND_FAILED');
     assert.equal(value(await invoke('send_file', { request_id: changedId, file_name: 'report.txt' })).status, 'failed');
     assert.equal(value(await invoke('send_reply', { part_id: 3, text: 'must not send after failure' })).code, 'REPLY_TURN_EXPIRED');
+    await binding.close(); delete group.taskBlocked; // Synthetic operator restoration for the next isolated turn.
+    const uncertainTurn = fileBridge.bind({ id: randomUUID(), sendFile: async (name, target, active) => routing.send(target, '', undefined, active,
+      await resolveReplyFile(scope, name, fileStore, active, target !== 'current')) });
+    try {
+      unconfirmedFile = true; const unknownId = randomUUID();
+      await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'start', turn_id: uncertainTurn.turn.id,
+        request_id: unknownId, file_name: 'report.txt' });
+      await uncertainTurn.turn.files.queue.idle;
+      const unknown = await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'status', turn_id: uncertainTurn.turn.id, request_id: unknownId });
+      assert.equal(unknown.code, 'QQ_SEND_UNCONFIRMED'); assert.equal(unknown.status, 'failed');
+      assert(!group.taskBlocked); assert.equal(group.pushPending, false); assert.equal(group.pushOwner, undefined);
+      const once = calls.filter(call => call.action === 'upload_group_file').length;
+      await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'start', turn_id: uncertainTurn.turn.id,
+        request_id: unknownId, file_name: 'report.txt' });
+      assert.equal(calls.filter(call => call.action === 'upload_group_file').length, once);
+    } finally { unconfirmedFile = false; await uncertainTurn.close(); }
+    const freshTurn = fileBridge.bind({ id: randomUUID(), sendFile: async (name, target, active) => routing.send(target, '', undefined, active,
+      await resolveReplyFile(scope, name, fileStore, active, target !== 'current')) });
+    try {
+      const nextId = randomUUID();
+      await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'start', turn_id: freshTurn.turn.id,
+        request_id: nextId, file_name: 'report.txt' });
+      await freshTurn.turn.files.queue.idle;
+      assert.equal((await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'status', turn_id: freshTurn.turn.id, request_id: nextId })).status, 'sent');
+    } finally { await freshTurn.close(); }
+
   } finally { release(); releaseSubmit?.(); await binding.close(); await fileBridge.close(); inbox.close(); await records.close(); await rm(temporary, { recursive: true, force: true }); }
 }
 console.log('Async file sends: MCP/IPC jobs, concurrent group chat, private/group upload, acceptance archive, idempotency and stale-file failure passed.');
