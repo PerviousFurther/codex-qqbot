@@ -41,6 +41,20 @@ await web.snapshot('one', { scroll_y: 500 });
 assert.equal(opens, 1);
 await web.interact('one', { action: 'click', x: 10, y: 20 });
 assert.equal(interactions.length, 1); assert.equal(launches, 1);
+// Stale observations preserve the current page; submitted actions never replay.
+const retainedPage = web.turn.page; const normalSnapshot = retainedPage.snapshot;
+retainedPage.snapshot = async () => { throw new Error('WEB_DOM_STALE'); };
+await assert.rejects(web.interact('one', { action: 'click', x: 11, y: 21 }), /WEB_DOM_STALE/);
+assert.equal(interactions.length, 2); assert.equal(web.turn.page, retainedPage); assert.equal(pageCloses, 0);
+retainedPage.snapshot = normalSnapshot;
+await web.openPage('one');
+assert.equal(interactions.length, 2); assert.equal(opens, 1);
+const normalList = retainedPage.listMedia;
+retainedPage.listMedia = async () => { throw new Error('WEB_MEDIA_STALE'); };
+await assert.rejects(web.listMedia('one'), /WEB_MEDIA_STALE/);
+assert.equal(web.turn.page, retainedPage); assert.equal(pageCloses, 0);
+retainedPage.listMedia = normalList;
+assert.equal((await web.listMedia('one')).media.length, 1);
 await assert.rejects(web.snapshot('two'), /WEB_TURN_MISMATCH/);
 // Queue rejection must leave the original turn usable.
 await web.snapshot('one');
@@ -197,11 +211,12 @@ const makeNode = (tag, text, attributes = {}) => ({ tagName: tag.toUpperCase(), 
 const overlay = makeNode('div', 'Advertisement', { class: 'overlay', onclick: 'SECRET_SCRIPT', 'data-secret': 'HIDDEN_SECRET' });
 const button = makeNode('button', 'Close', { id: 'close', 'aria-label': 'Dismiss' });
 let nodeList = [overlay, button], disposed = 0, elementClicks = 0;
-const fakeHandle = node => ({ asElement() { return this; }, dispose: async () => { disposed++; },
+const fakeHandle = node => { node.ownerDocument ??= globalThis.document; return { node, asElement() { return this; }, dispose: async () => { disposed++; },
   evaluate: async (fn, args) => fn(node, args), click: async () => { elementClicks++; },
-});
+}; };
 const domPage = new EventEmitter(); const mainFrame = {};
 domPage.mainFrame = () => mainFrame;
+domPage.evaluate = async (fn, handle) => fn(handle.node);
 domPage.evaluateHandle = async (fn, args) => {
   const nodes = fn(args);
   return { getProperties: async () => new Map(nodes.map((node, index) => [String(index), fakeHandle(node)])),
@@ -214,7 +229,15 @@ globalThis.document = { querySelectorAll: selector => {
 globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible' });
 const dom = new WebDom(domPage);
 try {
+  const originalEvaluateHandle = domPage.evaluateHandle;
+  domPage.evaluateHandle = async (...args) => {
+    const list = await originalEvaluateHandle(...args);
+    const evaluate = list.evaluate;
+    list.evaluate = async (...args) => { domPage.emit('framenavigated', mainFrame); return evaluate(...args); };
+    return list;
+  };
   const first = await dom.read({ limit: 1, include_html: true });
+  domPage.evaluateHandle = originalEvaluateHandle;
   assert.equal(first.elements.length, 1); assert.equal(first.nextOffset, 1);
   assert(first.elements[0].html.includes('Advertisement'));
   assert(!JSON.stringify(first).includes('SECRET'));
@@ -240,8 +263,24 @@ try {
   const body = makeNode('body', 'Protected'); nodeList = [body];
   const protectedNode = (await dom.read()).elements[0];
   await assert.rejects(dom.edit(protectedNode.element_id, 'remove'), /WEB_DOM_EDIT_FORBIDDEN/);
-  domPage.emit('framenavigated', mainFrame);
+  domPage.emit('framenavigated', mainFrame); // history.replaceState/hash navigation.
+  assert(await dom.resolve(protectedNode.element_id));
+  domPage.emit('framenavigated', {}); // Unrelated child frame.
+  assert(await dom.resolve(protectedNode.element_id));
+  const previousDocument = globalThis.document;
+  globalThis.document = { ...previousDocument }; // Connected node from an inactive document.
   await assert.rejects(dom.resolve(protectedNode.element_id), /WEB_DOM_STALE/);
+  globalThis.document = previousDocument;
+  domPage.emit('domcontentloaded'); // Actual main document replacement.
+  await assert.rejects(dom.resolve(protectedNode.element_id), /WEB_DOM_STALE/);
+  domPage.evaluateHandle = async (...args) => {
+    const list = await originalEvaluateHandle(...args); const evaluate = list.evaluate;
+    list.evaluate = async (...args) => { domPage.emit('domcontentloaded'); return evaluate(...args); };
+    return list;
+  };
+  await assert.rejects(dom.read(), /WEB_DOM_STALE/);
+  domPage.evaluateHandle = originalEvaluateHandle;
+
   await assert.rejects(dom.read({ selector: '[' }), /WEB_DOM_SELECTOR_INVALID/);
   await assert.rejects(dom.read({ include_html: true, limit: 2 }), /WEB_DOM_QUERY_INVALID/);
   nodeList = Array.from({ length: 80 }, () => makeNode('div', 'x'.repeat(500), { class: 'y'.repeat(500) }));
@@ -263,7 +302,8 @@ const { EventEmitter } = await import('node:events');
 const { WebPlayers, describeWebMedia, seekWebMedia, readWebTextTrack } = await import('../lib/web-players.mjs');
 const { WebUploads } = await import('../lib/web-uploads.mjs');
 const page = new EventEmitter();
-const mediaNode = { tagName: 'VIDEO', isConnected: true, duration: 10, currentTime: 1, paused: true, readyState: 2,
+const mediaDocumentBefore = globalThis.document; globalThis.document = {};
+const mediaNode = { tagName: 'VIDEO', isConnected: true, ownerDocument: globalThis.document, duration: 10, currentTime: 1, paused: true, readyState: 2,
   videoWidth: 1, videoHeight: 1, seekable: { length: 1, start: () => 0, end: () => 10 },
   buffered: { length: 1, start: () => 0, end: () => 3 },
   textTracks: [{ kind: 'subtitles', language: 'en', label: 'Fixture', mode: 'disabled', cues: [
@@ -271,9 +311,23 @@ const mediaNode = { tagName: 'VIDEO', isConnected: true, duration: 10, currentTi
 let mediaDisposals = 0;
 const mediaHandle = { evaluate: async (fn, args) => fn(mediaNode, args), dispose: async () => { mediaDisposals++; },
   screenshot: async () => Buffer.from('actual fixture pixels') };
-page.frames = () => [{ $$: async () => [mediaHandle] }];
+const mediaFrameOwner = { $$: async () => [mediaHandle], evaluate: async (fn, handle) => handle.evaluate(fn) };
+page.frames = () => [mediaFrameOwner];
 const players = new WebPlayers(page);
+const normalEvaluate = mediaHandle.evaluate;
+let sameDocumentNavigation = true;
+mediaHandle.evaluate = async (fn, args) => {
+  if (sameDocumentNavigation) { sameDocumentNavigation = false; page.emit('framenavigated', {}); }
+  return normalEvaluate(fn, args);
+};
 let listed = await players.list(); let mediaId = listed.media[0].media_id;
+mediaHandle.evaluate = normalEvaluate;
+const activeFrames = page.frames;
+page.frames = () => [...activeFrames(), { isDetached: () => true, $$: async () => { throw new Error('detached child'); } }];
+listed = await players.list(); mediaId = listed.media[0].media_id;
+assert.equal(listed.media.length, 1);
+page.frames = activeFrames;
+
 assert.equal(listed.media[0].duration, 10); assert.equal(listed.media[0].kind, 'video');
 assert(!JSON.stringify(listed).includes('https://'));
 const playerFrame = await players.read({ media_id: mediaId });
@@ -331,8 +385,18 @@ mediaHandle.screenshot = originalScreenshot;
 await errorSession.close();
 await players.list(); await assert.rejects(players.read({ media_id: mediaId }), /WEB_MEDIA_STALE/);
 listed = await players.list(); mediaId = listed.media[0].media_id;
-page.emit('framenavigated', {}); await assert.rejects(players.read({ media_id: mediaId }), /WEB_MEDIA_STALE/);
-await players.close(); assert(mediaDisposals >= 3); assert.equal(page.listenerCount('framenavigated'), 0);
+page.emit('framenavigated', {});
+assert.equal((await players.read({ media_id: mediaId })).kind, 'video');
+mediaNode.currentSrc = 'blob:PRIVATE_NEW_SOURCE';
+await assert.rejects(players.read({ media_id: mediaId }), /WEB_MEDIA_STALE/);
+listed = await players.list(); mediaId = listed.media[0].media_id;
+assert(!JSON.stringify(listed).includes('PRIVATE_NEW_SOURCE'));
+globalThis.document = {};
+await assert.rejects(players.read({ media_id: mediaId }), /WEB_MEDIA_STALE/);
+mediaNode.ownerDocument = globalThis.document;
+listed = await players.list(); mediaId = listed.media[0].media_id;
+page.emit('domcontentloaded'); await assert.rejects(players.read({ media_id: mediaId }), /WEB_MEDIA_STALE/);
+await players.close(); assert(mediaDisposals >= 3); assert.equal(page.listenerCount('framenavigated'), 0); assert.equal(page.listenerCount('domcontentloaded'), 0);
 const live = describeWebMedia({ ...mediaNode, duration: Infinity }); assert.equal(live.duration, null); assert.equal(live.live, true);
 assert.equal(readWebTextTrack(mediaNode, { track_index: 0, start: 4, end: 5 }).status, 'NO_CUES_IN_WINDOW');
 assert.throws(() => readWebTextTrack(mediaNode, { track_index: 8, start: 0, end: 1 }), /WEB_MEDIA_TRACK_NOT_FOUND/);
@@ -367,6 +431,7 @@ fileAllowed = true; chooserMode = true;
 await uploads.select('button', file, 0); assert.equal(page.listenerCount('filechooser'), 0);
 await assert.rejects(uploads.select('stale', file), /WEB_DOM_STALE/);
 uploads.close(); assert.deepEqual(await uploads.request(body), {});
+if (mediaDocumentBefore === undefined) delete globalThis.document; else globalThis.document = mediaDocumentBefore;
 console.log('Web media/upload: discovery, frames, text tracks, seeking, stale/DRM/range errors, file chooser, byte grants and live rechecks passed.');
 }
 
