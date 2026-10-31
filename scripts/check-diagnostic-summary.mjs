@@ -45,6 +45,18 @@ assert(!/CHAT_BODY_SENTINEL|SECRET_SENTINEL/.test(report.text));
 const raw = report.text.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line));
 assert.equal(raw.length, events.length);
 assert(!diagnosticSummary({ events: [], currentScope: scope }).includes('undefined'));
+const uncertainEvents = [
+  event('38:00', 'model_accepted', { scope: groupScope, requestId: 'send-timeout' }),
+  event('38:30', 'group_push_failed', { scope: groupScope, requestId: 'send-timeout', reason: 'QQ_PUSH_FAILED',
+    delivery: 'uncertain', transportStage: 'submit', transportCode: 'TIMEOUT', body: 'PRIVATE_SEND_BODY' }),
+];
+const unconfirmed = diagnosticSummary({ ...options, events: uncertainEvents });
+assert(unconfirmed.includes('结果未确认，可能已经送达；未自动重发'));
+const timeoutReport = diagnosticFile({ title: 'Fixture', detail: '', data: { events: uncertainEvents } }).text;
+assert(timeoutReport.includes('"delivery":"uncertain"'));
+assert(timeoutReport.includes('"transportStage":"submit"'));
+assert(timeoutReport.includes('"transportCode":"TIMEOUT"'));
+assert(!timeoutReport.includes('PRIVATE_SEND_BODY'));
 console.log('Diagnostic summary: synthetic correlation, recovery uncertainty, configuration, privacy and appendix checks passed.');
 
 // Retained card diagnostics remain readable after removal of the old receipt probe.

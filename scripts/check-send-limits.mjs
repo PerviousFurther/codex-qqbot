@@ -1,3 +1,4 @@
+import { SnowLumaTimeoutError } from '@snowluma/sdk';
 import { snowMessage } from '../lib/snowluma-messages.mjs';
 import { SnowLumaTransport } from '../lib/snowluma-transport.mjs';
 import { snowIdentity, snowRecipient } from '../lib/snowluma-identity.mjs';
@@ -27,9 +28,10 @@ const store = new Store(root);
 let controller; let bridge;
 try {
   {
-const calls = []; let chunk;
+const calls = []; let chunk; let timeoutAction;
 const transport = new SnowLumaTransport({ account: '123456', url: 'http://snowluma:3000/', token: 'fixture', fetch: async (url, init) => {
  const {action,params} = JSON.parse(init.body); calls.push({action,params});
+ if(action===timeoutAction) throw new SnowLumaTimeoutError('PRIVATE_ENDPOINT_TOKEN',30000);
  let data = {message_id:42};
  if(action==='upload_file_stream') {
   if(!params.is_complete) chunk=params;
@@ -58,6 +60,29 @@ for (const scope of ['c2c', 'group']) {
   assert.deepEqual(sent.params.message, [{ type: 'text', data: { text: '可用指令：\n\n普通操作直接发送指令；编辑操作按格式填写参数，示例中的值请自行替换。\n\n编辑角色（编辑后发送）\n格式：/persona custom <内容>\n示例（请替换为你要设置的值）：\n/persona custom 新内容\n\n下一页\n/models 2\n\n返回\n/settings' } }]);
 }
 
+
+// A submission timeout is unconfirmed delivery, never proof of non-delivery.
+for (const action of ['upload_file_stream', 'send_group_msg']) {
+  timeoutAction = action; const begin = calls.length; let failure;
+  await assert.rejects(transport.send({scope:'group',targetId:'sl~123456~654321'},
+    {media:{type:'image',bytes:Buffer.from('GIF89a')}}, guards), error => {
+      failure = error;
+      return error.message === 'SNOWLUMA_TIMEOUT' && error.delivery === (action === 'send_group_msg' ? 'uncertain' : 'not_submitted');
+    });
+  const details = new DeliveryDiagnostics().errorDetails(failure);
+  assert.equal(details.transportStage, action === 'send_group_msg' ? 'submit' : 'upload');
+  assert.equal(details.transportCode, 'TIMEOUT');
+  const trace = calls.slice(begin).map(item => item.action);
+  assert.equal(trace.filter(item => item === action).length, 1);
+  if (action === 'upload_file_stream') assert(!trace.includes('send_group_msg'));
+  else {
+    const report = new DeliveryDiagnostics().format('群消息发送失败', failure);
+    assert(report.includes('结果未确认')); assert(report.includes('最终提交')); assert(report.includes('请勿重发'));
+    assert(!report.includes('发送失败'));
+  }
+  assert(!JSON.stringify(details).includes('PRIVATE_ENDPOINT_TOKEN'));
+}
+timeoutAction = undefined;
 
 assert.throws(() => snowRecipient('123456', 'legacy-openid'), /TARGET_MISMATCH/);
 assert.throws(() => snowRecipient('777777', snowIdentity('123456', '654321')), /TARGET_MISMATCH/);

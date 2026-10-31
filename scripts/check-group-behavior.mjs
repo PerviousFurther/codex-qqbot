@@ -290,6 +290,15 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
       const report = await diagnosticReport(c, 'c2c:sl~123456~654321');
       assert(!report.file.text.includes(legacy.id));
 
+      // Group diagnostics retain sanitized transport uncertainty through the
+      // actual channel owner; the existing terminal-stop policy still applies.
+      c.groupPublisher.onState('group_push_failed', { scope: groupScope, requestId: 'synthetic-timeout',
+        reason: 'QQ_PUSH_FAILED', kind: 'chat', delivery: 'uncertain', transportStage: 'submit', transportCode: 'TIMEOUT' });
+      await Promise.allSettled([...channel.pending]);
+      assert.equal((await c.groupAccess.read(group.id)).taskBlocked, 'SEND_FAILED');
+      const failure = c.debug.read(groupScope).latest.group_push_failed;
+      assert.equal(failure.delivery, 'uncertain'); assert.equal(failure.transportStage, 'submit');
+      assert.equal(failure.transportCode, 'TIMEOUT');
       await Promise.allSettled([...channel.pending]);
       const {token}=await channel.drain.command({action:'begin'});
       assert.equal((await channel.drain.command({action:'seal',token})).status,'sealed');
