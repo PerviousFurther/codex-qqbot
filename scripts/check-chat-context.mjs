@@ -384,13 +384,39 @@ await assert.rejects(owner.search('赞',async()=>{}),/SNOWLUMA_CONNECTION_UNAVAI
   const discovery = bridge.bind({ id: randomUUID() });
   assert.throws(() => bridge.dispatch({ turn_id: discovery.turn.id, action: 'chat_context', ...request('list') }), /TURN_ACTION_NOT_ALLOWED/);
   await discovery.close();
+  let fileUrlReads = 0;
+  controller.readFileUrl = async (_scope, id, checkAccess) => {
+    await checkAccess(); fileUrlReads++; assert.equal(id, 'f'.repeat(32)); return { url: 'https://gzc-download.ftn.qq.com/private' };
+  };
+  const fileSession = controller.chatContext.session(source, check, 'fixture-file-url');
+  const fileAlias = (await fileSession(request('list'))).items.find(row => row.kind === 'group').id;
+  assert.equal((await fileSession(request('file_url', { target: fileAlias, message_id: 'f'.repeat(32) }))).url, 'https://gzc-download.ftn.qq.com/private');
+  assert.equal(fileUrlReads, 1);
+  await controller.groupAccess.update(scopeId('group:target'), group => { group.listen = false; });
+  await assert.rejects(fileSession(request('file_url', { target: fileAlias, message_id: 'f'.repeat(32) })), /CONTEXT_TARGET_UNAVAILABLE/);
+  assert.equal(fileUrlReads, 1);
+  await controller.groupAccess.update(scopeId('group:target'), group => { group.listen = true; });
   // Controller only supplies the capability to authorized foreground/batch turns.
-  inspectRun = async options => { assert.equal(typeof options.onChatContext, 'function'); await options.onChatContext(request('list')); };
+  inspectRun = async options => {
+    assert.equal(typeof options.onChatContext, 'function'); await options.onChatContext(request('list'));
+    const generated = await options.onGeneratedImage(Buffer.from([137,80,78,71,13,10,26,10]), async () => {});
+    assert.equal(generated.source.kind, 'generated_image'); assert.equal(generated.shareable, false);
+    assert.equal((await controller.savedImages.get('c2c:operator', generated.asset_id)).bytes.length, 8);
+    const previousNotify = controller.notifyAdmins; const notices = [];
+    controller.notifyAdmins = async report => notices.push(report);
+    try {
+      options.onDiagnostic('generated_image_failed', { reason: 'IMAGE_FORMAT_UNSUPPORTED' });
+      options.onDiagnostic('mcp_failed', { tool: 'list_files', reason: 'IMAGE_FORMAT_UNSUPPORTED' });
+      assert.equal(notices.length, 1);
+    } finally { controller.notifyAdmins = previousNotify; }
+  };
   await controller.run('c2c:operator', 'fixture', {}, { onReply: async () => {} });
   inspectRun = async options => {
     assert.equal(typeof options.onChatContext, 'function');
     await controller.groupAccess.update(scopeId(source), row => { row.engage = false; });
     await assert.rejects(options.onChatContext(request('list')), /CONTEXT_SOURCE_UNAVAILABLE/);
+    await assert.rejects(options.onGeneratedImage(Buffer.from([137,80,78,71,13,10,26,10]), async () => {}), /CONTEXT_SOURCE_UNAVAILABLE/);
+    await assert.rejects(options.onGeneratedImageAccess(), /CONTEXT_SOURCE_UNAVAILABLE/);
   };
   await controller.run(source, 'fixture', {}, { background: true, purpose: 'batch', onReply: async () => {} });
   await controller.groupAccess.update(scopeId(source), row => { row.engage = true; });

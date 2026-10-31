@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { CodexAdapter } from '../lib/codex-adapter.mjs';
 import { RpcProcess } from '../lib/codex-rpc.mjs';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { ReplyBridge, callReplyBridge } from '../lib/reply-bridge.mjs';
 import { agentStderrFailure } from '../lib/agent-diagnostics.mjs';
 
 function fixture(options = {}) {
@@ -14,12 +19,12 @@ function fixture(options = {}) {
   const session = { rpc, threadId: 'thread', turns: 0,
     bridge: { bind: () => ({ turn: {}, close: async () => {} }) } };
   adapter.prepare = async () => session; adapter.modelsFor = async () => [];
-  const notify = (method, params) => rpc.emit('notification', { method, params: { threadId: 'thread', ...params } });
+  const notify = (method, params) => rpc.emit('notification', { method, params: { threadId: session.threadId, ...params } });
   const complete = () => {
     notify('item/completed', { item: { type: 'agentMessage', text: JSON.stringify({ pauseBrowsing: false, sharedState: null }) } });
     notify('turn/completed', { turn: { status: 'completed' } });
   };
-  return { adapter, rpc, started, notify, complete };
+  return { adapter, rpc, session, started, notify, complete };
 }
 
 const f = fixture(); assert.equal(f.adapter.turnTimeoutMs, 0);
@@ -90,6 +95,38 @@ assert.equal(toolUpdates.length, beforeFinal); // Structured final output is not
 assert.equal(f.rpc.listenerCount('diagnostic'), 0); assert.equal(f.adapter.runningScopes.size, 0);
 const again = f.adapter.run({ scope: 'c2c:fixture', text: 'next' });
 await new Promise(resolve => setImmediate(resolve)); f.complete(); await again;
+
+// Actual adapter snapshots only its current thread before inference starts.
+const nativeRoot = await mkdtemp(join(tmpdir(), 'watch-native-adapter-'));
+const nativeBridge = await ReplyBridge.open();
+try {
+  const n = fixture({ codexHome: nativeRoot }); n.session.threadId = randomUUID(); n.session.bridge = nativeBridge;
+  const directory = join(nativeRoot, 'generated_images', n.session.threadId);
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, 'previous.png'), Buffer.from([137,80,78,71,13,10,26,10]));
+  let publications = 0, imageAccess = true; const nativeDiagnostics = [];
+  const work = n.adapter.run({ scope: 'c2c:native', text: 'fixture', onGeneratedImageAccess: async () => { if (!imageAccess) throw new Error('CONTEXT_SOURCE_UNAVAILABLE'); }, onDiagnostic: (stage, details) => nativeDiagnostics.push({ stage, ...details }), onGeneratedImage: async (bytes, check) => {
+    await check(); publications++; assert.equal(bytes.length, 8); return { asset_id: 'a'.repeat(32) };
+  } });
+  await n.started;
+  await writeFile(join(directory, 'exec-new.png'), Buffer.from([137,80,78,71,13,10,26,10]));
+  const id = nativeBridge.active.id;
+  const imported = await callReplyBridge(nativeBridge.path, { action: 'import_generated_images', turn_id: id });
+  assert.equal(imported.assets.length, 1); assert.equal(publications, 1);
+  assert.equal((await callReplyBridge(nativeBridge.path, { action: 'import_generated_images', turn_id: id })).assets[0].asset_id, 'a'.repeat(32));
+  assert.equal(publications, 1);
+  imageAccess = false;
+  assert.equal((await callReplyBridge(nativeBridge.path, { action: 'import_generated_images', turn_id: id })).code, 'CONTEXT_SOURCE_UNAVAILABLE');
+  imageAccess = true;
+  await writeFile(join(directory, 'bad.png'), 'PRIVATE_NOT_PIXELS');
+  const failedImport = await callReplyBridge(nativeBridge.path, { action: 'import_generated_images', turn_id: id });
+  assert.equal(failedImport.code, 'IMAGE_FORMAT_UNSUPPORTED');
+  assert.equal(nativeDiagnostics.at(-1).stage, 'generated_image_failed');
+  assert(!JSON.stringify(nativeDiagnostics).includes('PRIVATE_NOT_PIXELS'));
+  assert(!JSON.stringify(nativeDiagnostics).includes(nativeRoot));
+  n.complete(); await work;
+  assert.equal((await callReplyBridge(nativeBridge.path, { action: 'import_generated_images', turn_id: id })).code, 'REPLY_TURN_EXPIRED');
+} finally { await nativeBridge.close(); await rm(nativeRoot, { recursive: true, force: true }); }
 
 const terminal = fixture(); const failed = terminal.adapter.run({ scope: 'c2c:terminal', text: 'fixture' });
 await terminal.started;

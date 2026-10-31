@@ -48,6 +48,12 @@ try {
     const target = group ? `group:${msg.groupOpenid}` : `c2c:${msg.senderId}`;
     const captured = await records.capture(target, msg, false, group);
     const retained = (await records.detail(target, msg.messageId)).message;
+    if (msg.attachments.some(item => item.nativeFile)) {
+      const file = captured.components.find(item => item.type === 'file');
+      assert.equal((await records.fileReference(target, file.id)).nativeFile.id, 'PRIVATE_FILE_KEY');
+      assert(!JSON.stringify(retained).includes('PRIVATE_FILE'));
+      assert(!JSON.stringify(retained).includes('ftn.qq.com'));
+    }
     const projection = contentCodecs.value('message.record', retained).to('message.content').single();
     const model = JSON.parse(agentInput(group ? { groupContext: { messages: [{ message: projection }] } } : { messageContent: projection }));
     for (const value of [captured, retained, projection, model]) {
@@ -78,7 +84,7 @@ try {
         { type: 'json', data: { data: serialized ? JSON.stringify(card) : card } },
         { type: 'json', data: { data: { app: 'second', title: 'Second card' } } },
         { type: 'image', data: { file: 'fixture.gif', url: 'https://gchat.qpic.cn/image?token=PRIVATE_POINTER' } },
-        { type: 'file', data: { name: 'fixture.txt', url: 'https://gchat.qpic.cn/file?token=PRIVATE_POINTER' } },
+        { type: 'file', data: { name: 'fixture.txt', url: 'https://gzc-download.ftn.qq.com/file?token=PRIVATE_POINTER', file_id: 'PRIVATE_FILE_KEY', file_hash: 'PRIVATE_FILE_HASH' } },
         { type: 'at', data: { qq: '123456' } },
         { type: 'reply', data: { id: 123 } },
         { type: 'forward', data: { id: 'PRIVATE_FORWARD_KEY' } },
@@ -87,6 +93,12 @@ try {
     const target = kind === 'group' ? `group:${msg.groupOpenid}` : `c2c:${msg.senderId}`;
     const captured = await records.capture(target, msg, kind === 'private', kind === 'group');
     const retained = (await records.detail(target, msg.messageId)).message;
+    if (msg.attachments.some(item => item.nativeFile)) {
+      const file = captured.components.find(item => item.type === 'file');
+      assert.equal((await records.fileReference(target, file.id)).nativeFile.id, 'PRIVATE_FILE_KEY');
+      assert(!JSON.stringify(retained).includes('PRIVATE_FILE'));
+      assert(!JSON.stringify(retained).includes('ftn.qq.com'));
+    }
     const projection = contentCodecs.value('message.record', retained).to('message.content').single();
     const model = JSON.parse(agentInput(kind === 'group' ? { groupContext: { messages: [{ message: projection }] } } : { messageContent: projection }));
     for (const value of [captured, retained, projection, model]) {

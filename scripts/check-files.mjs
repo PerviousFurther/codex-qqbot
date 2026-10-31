@@ -1,6 +1,6 @@
 // Offline synthetic files, temporary state and fake encoder/download transports only.
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, readdir, symlink } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readdir, symlink, mkdir, link } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../lib/store.mjs';
@@ -23,6 +23,14 @@ import { createBotMcp } from '../lib/mcp.mjs';
 import { MediaTurnHub } from '../lib/media-turn.mjs';
 import { FileManagement } from '../lib/file-management.mjs';
 import { scopeId } from '../lib/policy.mjs';
+import { GeneratedImages } from '../lib/generated-images.mjs';
+import { MessageRecords } from '../lib/message-records.mjs';
+import { MessageImages } from '../lib/message-images.mjs';
+import { snowMessage } from '../lib/snowluma-messages.mjs';
+import { SnowLumaFiles } from '../lib/snowluma-files.mjs';
+import { ContextAccess } from '../lib/context-access.mjs';
+import { resolveReplyFile } from '../lib/file-sends.mjs';
+import { isQQFileUrl, isQQMediaUrl, redactQQMediaUrls, downloadQQMedia } from '../lib/qq-images.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'watch-files-')); const store = new Store(root); const scope = 'c2c:fixture';
 const png = Buffer.from([137,80,78,71,13,10,26,10,0]); const mp4 = Buffer.from('0000ftypisom0000'); const mp3 = Buffer.from('ID3fixture');
@@ -34,6 +42,128 @@ const encoder = { encode: async (_path, { format }) => { encodes++; return { dur
 const files = new Files({ scope, store, records, savedImages, encoder, downloadQQ }); const workspace = files.workspace;
 try {
   await store.write(join(root, 'chat-access.json'), { publicPrivateChat: true });
+  // Native output import: actual scoped bytes, real IPC and existing consumers.
+  const home = join(root, 'isolated-codex'), thread = randomUUID();
+  const nativeDir = join(home, 'generated_images', thread);
+  await mkdir(nativeDir, { recursive: true });
+  await writeFile(join(nativeDir, 'old.png'), png);
+  const generatedNative = await GeneratedImages.begin(home, thread, async (bytes, check) => {
+    await check(); return savedImages.save(scope, bytes, { source: { kind: 'generated_image' }, shareable: false });
+  });
+  await mkdir(join(home, 'generated_images', randomUUID()), { recursive: true });
+  await writeFile(join(nativeDir, 'exec-new.png'), png);
+  const nativeBridge = await ReplyBridge.open();
+  const nativeTurn = nativeBridge.bind({ id: randomUUID(), generatedImages: (check, signal) => generatedNative.import(check, signal),
+    send: async (_text, _target, media) => {
+      assert.deepEqual((await resolveReplyMedia(scope, media, { store, savedImages }, () => true)).bytes, png);
+    } });
+  try {
+    const tools = new Map();
+    registerFileTools((name, description, schema, run) => tools.set(name, { schema: z.object(schema), run }),
+      { scope, store, savedImages, eventSocket: nativeBridge.path });
+    const args = { area: 'assets', turn_id: nativeTurn.turn.id, query: '' };
+    const imported = (await tools.get('list_files').run(args))[0].single().files;
+    assert.equal(imported.length, 1); assert.equal(imported[0].source.kind, 'generated_image');
+    const assetId = imported[0].asset_id;
+    assert.equal((await tools.get('list_files').run(args))[0].single().files[0].asset_id, assetId);
+    assert.deepEqual((await files.read(assetId, 'assets'))[1].single().bytes, png);
+    await files.save({ name: 'native-copy.png', asset_id: assetId, format: 'original' });
+    assert.deepEqual((await resolveReplyFile(scope, 'native-copy.png', store, () => true)).bytes, png);
+    await assert.rejects(resolveReplyMedia(scope, { type: 'image', asset_id: assetId }, { store, savedImages }, () => true,
+      { crossConversation: true }), /CROSS_CONVERSATION_ASSET_DISABLED/);
+    assert.equal((await callReplyBridge(nativeBridge.path, { turn_id: nativeTurn.turn.id, part_id: 1,
+      media: { type: 'image', asset_id: assetId } })).sent, true);
+    assert.equal((await callReplyBridge(nativeBridge.path, { turn_id: randomUUID(), action: 'import_generated_images' })).code, 'REPLY_TURN_EXPIRED');
+    await nativeTurn.close();
+    assert.equal((await callReplyBridge(nativeBridge.path, { turn_id: args.turn_id, action: 'import_generated_images' })).code, 'REPLY_TURN_EXPIRED');
+    // A later turn does not reimport old native files, even after an asset clear.
+    await savedImages.clear(scope);
+    const later = await GeneratedImages.begin(home, thread, () => assert.fail('old native output imported'));
+    assert.deepEqual(await later.import(async () => {}), { assets: [] });
+    // Neither links, invalid bytes nor oversized output can become assets.
+    for (const [kind, write] of [
+      ['link', path => symlink(join(nativeDir, 'old.png'), path)],
+      ['hardlink', path => link(join(nativeDir, 'old.png'), path)],
+      ['invalid', path => writeFile(path, 'not pixels')],
+      ['oversize', path => writeFile(path, Buffer.alloc(16 * 1024 * 1024 + 1))],
+    ]) {
+      const fixtureDir = join(home, 'generated_images', randomUUID());
+      await mkdir(fixtureDir); const guard = await GeneratedImages.begin(home, fixtureDir.split('/').at(-1), () => assert.fail(kind));
+      await write(join(fixtureDir, 'output.png'));
+      await assert.rejects(guard.import(async () => {}));
+    }
+    const cancelled = new AbortController(); cancelled.abort();
+    await assert.rejects(generatedNative.import(async () => {}, cancelled.signal));
+  } finally { await nativeTurn.close(); await nativeBridge.close(); }
+
+  // Received file segments preserve private native keys and HTTPS file CDNs.
+  const receivedImages = new MessageImages(store), receivedRecords = new MessageRecords(store, receivedImages);
+  const fileBridge = await ReplyBridge.open();
+  const account = '123456', peerScope = 'group:sl~123456~777777';
+  await store.write(join(root, 'groups', scopeId(peerScope) + '.json'), { allowed: true, listen: true });
+  const nativeMessage = await snowMessage({ post_type: 'message', message_type: 'group', self_id: 123456,
+    user_id: 654321, group_id: 777777, message_id: 45, time: Date.now() / 1000,
+    message: [{ type: 'file', data: { file: 'received.mp3', file_id: 'PRIVATE_FILE_ID', file_hash: 'PRIVATE_FILE_HASH', size: mp3.length } }] }, account);
+  try {
+    const record = await receivedRecords.capture(peerScope, nativeMessage, null, true);
+    const attachmentId = record.components[0].id;
+    assert(!JSON.stringify(record).includes('PRIVATE_FILE')); assert.equal(record.components[0].saveTool, 'save_file');
+    assert.equal((await receivedRecords.fileReference(peerScope, attachmentId)).nativeFile.id, 'PRIVATE_FILE_ID');
+    let acquisitions = 0, revoked = false;
+    const channel = { account, ready: true, accepting: true, generation: 1, controller: { messageRecords: receivedRecords },
+      client: { getGroupFileUrl: async (recipient, id) => {
+        acquisitions++; assert.equal(recipient, 777777); assert.equal(id, 'PRIVATE_FILE_ID');
+        return { url: 'https://gzc-download.ftn.qq.com/ftn_handler/PRIVATE_TOKEN/?fname=file' };
+      } } };
+    const fileOwner = new SnowLumaFiles(channel);
+    const fileTurn = fileBridge.bind({ id: randomUUID(), chatContext: async (args, signal) => {
+      assert.equal(args.operation, 'file_url');
+      return fileOwner.url(peerScope, args.message_id, async () => { if (revoked) throw new Error('GROUP_MESSAGES_DISABLED'); }, signal);
+    }, sendFile: async name => {
+      assert.deepEqual((await resolveReplyFile(peerScope, name, store, () => true)).bytes, mp3);
+    } });
+    try {
+      const incomingFiles = new Files({ scope: peerScope, store, records: receivedRecords,
+        contextAccess: new ContextAccess({ scope: peerScope, store, eventSocket: fileBridge.path }),
+        downloadQQ: async (url, max, { consume }) => {
+          assert(isQQFileUrl(url)); assert.equal(max, 64 * 1024 * 1024); return consume([mp3]);
+        } });
+      await incomingFiles.save({ attachment_id: attachmentId, name: 'received.mp3', format: 'original', turn_id: fileTurn.turn.id });
+      assert.equal(acquisitions, 1);
+      assert.deepEqual((await incomingFiles.workspace.load('received.mp3')).bytes, mp3);
+      const jobId = randomUUID();
+      const start = await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'start', turn_id: fileTurn.turn.id,
+        request_id: jobId, file_name: 'received.mp3' });
+      assert(start.ok); await fileTurn.turn.files.queue.idle;
+      assert.equal((await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'status', turn_id: fileTurn.turn.id, request_id: jobId })).status, 'sent');
+      await assert.rejects(resolveReplyFile(peerScope, 'received.mp3', store, () => true, true), /CROSS_CONVERSATION_ASSET_DISABLED/);
+      revoked = true;
+      await assert.rejects(incomingFiles.save({ attachment_id: attachmentId, name: 'revoked.mp3', turn_id: fileTurn.turn.id }), /GROUP_MESSAGES_DISABLED/);
+      assert.equal(acquisitions, 1); revoked = false;
+      channel.client.getGroupFileUrl = async () => { channel.generation++; return { url: 'https://gzc-download.ftn.qq.com/file' }; };
+      await assert.rejects(fileOwner.url(peerScope, attachmentId, async () => {}), /SNOWLUMA_CONNECTION_UNAVAILABLE/);
+      channel.client.getGroupFileUrl = async () => ({ url: 'http://gzc-download.ftn.qq.com/file' });
+      await assert.rejects(fileOwner.url(peerScope, attachmentId, async () => {}), /FILE_URL_UNSUPPORTED/);
+      await receivedRecords.removeAttachment(peerScope, attachmentId);
+      assert.equal(await receivedRecords.fileReference(peerScope, attachmentId), null);
+    } finally { await fileTurn.close(); }
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async (url, options) => {
+        assert.equal(url.hostname, 'gzc-download.ftn.qq.com'); assert.equal(options.redirect, 'manual');
+        return new Response(mp3, { headers: { 'content-length': String(mp3.length) } });
+      };
+      assert.deepEqual(await downloadQQMedia('https://gzc-download.ftn.qq.com/file', 64 * 1024 * 1024), mp3);
+      globalThis.fetch = async () => new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/private' } });
+      await assert.rejects(downloadQQMedia('https://gzc-download.ftn.qq.com/file'), /IMAGE_UNAVAILABLE_OR_EXPIRED/);
+    } finally { globalThis.fetch = originalFetch; }
+    assert(!isQQMediaUrl('https://gzc-download.ftn.qq.com/file'));
+    for (const url of ['http://gzc-download.ftn.qq.com/file', 'https://user:secret@gzc-download.ftn.qq.com/file',
+      'https://gzc-download.ftn.qq.com:444/file', 'https://gzc-download.ftn.qq.com.evil.test/file', 'https://127.0.0.1/file']) {
+      assert(!isQQFileUrl(url)); await assert.rejects(downloadQQMedia(url), /IMAGE_HOST_UNSUPPORTED/);
+    }
+    assert(!redactQQMediaUrls('https://gzc-download.ftn.qq.com/private?token=secret').includes('secret'));
+  } finally { await fileBridge.close(); await receivedRecords.close(); await receivedImages.close(); }
   await new WorkspaceFiles(store, scope).write('old.md', 'legacy');
   assert.equal(await workspace.readText('old.md'), 'legacy');
   const unicode = Buffer.from('字😀\nsecond');
