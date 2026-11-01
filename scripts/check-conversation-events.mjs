@@ -26,55 +26,33 @@ const root = await mkdtemp(join(tmpdir(), 'watch-event-check-'));
 let bridge; let controller;
 const inboxes = [];
 try {
-  let interrupts = 0, wakes = 0, commits = 0;
-  const inbox = new ConversationEvents({ graceMs: 20 }); inboxes.push(inbox);
-  const options = { interrupt: () => interrupts++, wake: () => wakes++, canReadMessages: true };
+  let wakes = 0, commits = 0;
+  const inbox = new ConversationEvents(); inboxes.push(inbox);
+  const options = { wake: () => wakes++, canReadMessages: true };
   let turn = inbox.begin(options);
-  inbox.guard(turn, true);
-  const entry = inbox.add('one', 'message', async () => ({ text: 'fixture' }), async () => { commits++; });
-  await delay(30); assert.equal(interrupts, 0); assert.equal(wakes, 1);
-  inbox.guard(turn, false); await delay(2); assert.equal(wakes, 1);
+  // Pending messages notify without scheduling any unread-message timer.
+  const originalTimeout = globalThis.setTimeout;
+  let scheduled = 0;
+  globalThis.setTimeout = (...args) => { scheduled++; return originalTimeout(...args); };
+  let entry;
+  try {
+    entry = inbox.add('one', 'message', async () => ({ text: 'fixture' }), async () => { commits++; });
+    await Promise.resolve(); inbox.arm();
+    inbox.add('two', 'message', async () => ({ text: 'second' }));
+    await Promise.resolve();
+    assert.equal(scheduled, 0); assert.equal(wakes, 2);
+  } finally { globalThis.setTimeout = originalTimeout; }
   const read = await inbox.read(turn);
   assert.equal(read.events[0].data.text, 'fixture'); assert.equal(commits, 1);
-  await delay(25); assert.equal(interrupts, 0);
   await inbox.finish(turn); assert.equal(entry.supplied, true);
-  turn = inbox.begin(options); await inbox.read(turn); await inbox.finish(turn);
-  assert.equal(commits, 1); assert.equal(entry.supplied, true);
-  assert.throws(() => inbox.guard(turn, true), /EVENT_TURN_EXPIRED/);
-
-  turn = inbox.begin(options); inbox.guard(turn, true);
-  inbox.add('two', 'message', async () => ({}));
-  await delay(30); assert.equal(inbox.status().guarded, true);
+  turn = inbox.begin(options);
+  assert.equal((await inbox.read(turn)).events[0].data.text, 'second');
+  assert.equal(commits, 1);
   await inbox.notify(turn, { kind: 'media_ready', media_id: 'a'.repeat(32), request_id: 'b'.repeat(32), frameCount: 4 });
-  assert.equal(interrupts, 0);
   assert((await inbox.read(turn)).notices.some(notice => notice.kind === 'media_ready'));
-  await inbox.finish(turn); assert.equal(inbox.status(turn).guarded, false);
+  await inbox.finish(turn);
+  assert.throws(() => inbox.assert(turn), /EVENT_TURN_EXPIRED/);
   inbox.close();
-
-  // Backend approval holds compose without changing the manual guard, intake,
-  // or wakeups. Releasing the final hold restores the unread deadline.
-  turn = inbox.begin(options);
-  const releaseApproval = inbox.holdGuard(turn);
-  const releaseOtherApproval = inbox.holdGuard(turn);
-  inbox.guard(turn, false); // The model cannot release a backend-owned guard.
-  const beforeApprovalInterrupts = interrupts;
-  inbox.add('approval-mention', 'group_batch', async () => ({ text: 'mention' }));
-  await delay(30); assert.equal(interrupts, beforeApprovalInterrupts);
-  assert.equal(inbox.status(turn).guarded, true); assert.equal(turn.guards.has('model'), false); assert.equal(inbox.status().pendingCount, 1);
-  releaseApproval(); releaseApproval();
-  await delay(30); assert.equal(interrupts, beforeApprovalInterrupts);
-  assert.equal((await inbox.read(turn)).events[0].data.text, 'mention');
-  inbox.guard(turn, true); releaseOtherApproval();
-  inbox.add('manual-after-approval', 'message', async () => ({}));
-  await delay(30); assert.equal(interrupts, beforeApprovalInterrupts);
-  inbox.guard(turn, false);
-  await delay(30); assert.equal(interrupts, beforeApprovalInterrupts + 1);
-  inbox.close();
-  turn = inbox.begin(options);
-  const staleRelease = inbox.holdGuard(turn);
-  await inbox.finish(turn); assert.equal(turn.guards.size, 0);
-  turn = inbox.begin(options); const currentRelease = inbox.holdGuard(turn);
-  staleRelease(); assert.equal(turn.guards.size, 1); currentRelease(); inbox.close();
 
   // Failed loads retain unsupplied messages; concurrent reads serialize.
   turn = inbox.begin(options); const loading = deferred();
@@ -116,7 +94,7 @@ try {
     events: async (seconds = 0, signal) => {
       const ready = seconds ? await inbox.wait(turn, seconds * 1000, signal) : true;
       return { ...await inbox.read(turn), timedOut: !ready };
-    }, guard: enabled => inbox.guard(turn, enabled) });
+    } });
   const registered = new Map(), eventSchemas = new Map();
   registerEventTools((name, description, schema, action) => { registered.set(name, action); eventSchemas.set(name, schema); }, bridge.path);
   assert.equal(eventSchemas.get('wait_reply').timeout_seconds.parse(undefined), 30);
@@ -126,8 +104,6 @@ try {
     assert(Object.hasOwn(toolPolicy(), name)); assert(toolApprovals().enabled_tools.includes(name));
   }
   const token = binding.turn.id;
-  assert.equal((await callReplyBridge(bridge.path, { action: 'set_interrupt_guard', turn_id: token, enabled: true })).guarded, true);
-  assert.equal((await callReplyBridge(bridge.path, { action: 'set_interrupt_guard', turn_id: token, enabled: 'invalid' })).code, 'INTERRUPT_GUARD_INVALID');
   assert.equal((await callReplyBridge(bridge.path, { turn_id: token, part_id: 1, kind: 'message', text: 'blocked' })).code, 'TURN_ACTION_NOT_ALLOWED');
   inbox.add('large', 'message', async () => ({ text: 'x'.repeat(24000) }));
   const blocks = await registered.get('check_pending_events')({ turn_id: token });
@@ -198,7 +174,7 @@ try {
   const adapterTurn = adapter.runTurn({ scope: 'c2c:rpc', text: 'offline', signal: abort.signal,
     onUpdate: event => toolUpdates.push(event), onDiagnostic: (stage, details) => toolDiagnostics.push({ stage, ...details }),
     onTurnEnd: () => { ended = true; },
-    onEvents: async () => ({ ok: true, events: [{ kind: 'fixture' }] }), onGuard: async () => ({ ok: true }) });
+    onEvents: async () => ({ ok: true, events: [{ kind: 'fixture' }] }) });
   await until(() => session.turn?.id);
   assert.equal((await callReplyBridge(bridge.path, { action: 'check_pending_events', turn_id: bridge.active.id })).events[0].kind, 'fixture');
   assert(turnCalls[0].params.input[0].text.includes('Current-turn event channel:'));
@@ -271,13 +247,12 @@ try {
   queueGate.resolve(); await failedCheck; await nextRequest;
   assert.deepEqual(queueEvents, ['private-start', 'group-independent', 'private-failed', 'private-closed', 'private-next']);
 
-  const scope = 'c2c:fixture'; const lane = controller.lane(scope); lane.events.graceMs = 40;
+  const scope = 'c2c:fixture'; const lane = controller.lane(scope);
   const replies = [];
   const enqueue = id => controller.requests.enqueue({ who: { scope, admin: true, private: true },
     message: { messageId: id, senderId: 'fixture', senderName: 'fixture', kind: 'c2c', content: id, requestId: id, images: [] },
     text: id, reply: async value => { if (!value.isActive || value.isActive()) replies.push(value); }, ignored: () => {} });
   const first = enqueue('first'); await until(() => controls.length === 1);
-  await runs[0].onGuard(true, 30);
   const privateWait = runs[0].onEvents(1);
   await until(() => lane.events.active.waiter);
   const second = enqueue('second');
@@ -290,22 +265,21 @@ try {
   controls[0].resolve(); await Promise.all([first, second]);
   assert.equal(runs.length, 1); assert((await store.conversation(scope)).seen.includes('second'));
 
-  // No safe-point read: cancel only this conversation, preserve accepted output,
-  // and hand unfinished work to the queued request. Old callbacks cannot send.
+  // Unread input stays queued without cancelling the active turn; an explicit
+  // read can still consume it, while unread requests run after completion.
   const third = enqueue('third'); await until(() => controls.length === 2);
-  await runs[1].onReply('accepted before interruption', 'current');
-  const fourth = enqueue('fourth'); await until(() => controls.length === 3);
-  assert.equal(runs[1].signal.aborted, true);
-  assert.equal(runs[2].interruptedWork[0].requestId, 'third');
-  assert.equal(runs[2].interruptedWork[0].text, undefined);
-  assert.equal(runs[2].groupContext, null);
-  assert.equal(runs[2].interruptedWork[0].acceptedReplies[0].text, 'accepted before interruption');
-  await assert.rejects(runs[1].onReply('stale', 'current'), /REPLY_TURN_EXPIRED/);
+  await runs[1].onReply('accepted while active', 'current');
+  const fourth = enqueue('fourth');
+  await delay(60);
+  assert.equal(runs[1].signal.aborted, false); assert.equal(controls.length, 2);
+  assert.equal(lane.events.status().pendingCount, 1);
+  controls[1].resolve();
+  await until(() => controls.length === 3);
+  await assert.rejects(runs[1].onReply('stale', 'current', undefined, () => false), /REPLY_TURN_EXPIRED/);
   controls[2].resolve(); await Promise.all([third, fourth]);
-  assert.deepEqual(lane.interruptedWork, []);
 
-  // Unrelated chats do not cancel each other, and administrator stop wins guards.
-  const fifth = enqueue('fifth'); await until(() => controls.length === 4); await runs[3].onGuard(true, 30);
+  // Unrelated chats do not cancel each other; administrator stop still cancels.
+  const fifth = enqueue('fifth'); await until(() => controls.length === 4);
   const stopWait = runs[3].onEvents(1);
   const stopCheck = assert.rejects(stopWait, /EVENT_TURN_EXPIRED/);
   await until(() => lane.events.active.waiter);
@@ -315,7 +289,7 @@ try {
   await controller.stopConversation(scope); await fifth;
   await stopCheck;
   assert.equal(runs[3].signal.aborted, true); assert.equal(runs[4].signal.aborted, false);
-  assert.deepEqual(lane.interruptedWork, []); controls[4].resolve(); await otherRun;
+  controls[4].resolve(); await otherRun;
 
   // Group event readiness counts only new messages, with the configured OR
   // conditions and recent-context bounds. Receipt is independent of completion.
@@ -476,7 +450,7 @@ try {
   const migrated = await controller.groupContext.snapshot(legacyScope, { batch: true });
   assert.deepEqual(migrated.messages.map(row => row.messageId), ['older-unseen']);
   assert(!replies.some(value => value.text === 'stale'));
-  console.log('Offline conversation-event checks passed: incremental intake/guards, cancellable waits/timeouts, token IPC/disconnect, native steering, foreground handoff/isolation, stop/revocation, group batching and cursors.');
+  console.log('Offline conversation-event checks passed: notification-only incremental intake, cancellable waits/timeouts, token IPC/disconnect, native steering, foreground queue/isolation, stop/revocation, group batching and cursors.');
 } finally {
   for (const inbox of inboxes) inbox.close();
   await bridge?.close(); await controller?.close();

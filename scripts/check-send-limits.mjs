@@ -242,7 +242,7 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   const result = await controller.run('c2c:operator', 'fixture', {});
   assert.equal(result.replyCurrentRejected, true);
   let videoFallback = 0; let bodyFallback = 0;
-  const lane = { tail: Promise.resolve(), epoch: 0, pending: 0, active: null, failures: 0, interruptedWork: [] };
+  const lane = { tail: Promise.resolve(), epoch: 0, pending: 0, active: null, failures: 0 };
   await controller.groupAccess.update(id, value => { value.toolMonitor = false; });
   const tasks = new ConversationRequests({ groupAccess: controller.groupAccess, groupContext: controller.groupContext, store,
     lane: () => lane, foregroundPending: () => false, closed: false, debug: { record() {} },

@@ -381,7 +381,7 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
 
   // Group progress and tool events go to the shared administrator notifier;
   // only substantive answers use the group sender/reservation path.
-  const progressLane = { tail: Promise.resolve(), epoch: 0, pending: 0, active: null, failures: 0, interruptedWork: [] };
+  const progressLane = { tail: Promise.resolve(), epoch: 0, pending: 0, active: null, failures: 0 };
   const progressMessages = []; const progressEvents = []; const feedback = [];
   let progressSender; let progressRuns = 0; let progressDeliveries = 0; let silent = false;
   const progressGroups = new GroupAccess(store);

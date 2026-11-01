@@ -51,9 +51,8 @@ printf '[Parsed_showinfo_3 @ fixture] n: 0 pts: 0 pts_time:0\\n[Parsed_showinfo_
   await opened.close(); await assert.rejects(access(input));
 
   bridge = await ReplyBridge.open();
-  const inbox = new ConversationEvents({ graceMs: 10 }); let wakes = 0, interrupts = 0;
-  const eventTurn = inbox.begin({ wake: () => wakes++, interrupt: () => interrupts++, canReadMessages: true });
-  inbox.guard(eventTurn, true);
+  const inbox = new ConversationEvents(); let wakes = 0;
+  const eventTurn = inbox.begin({ wake: () => wakes++, canReadMessages: true });
   let binding = bridge.bind({ id: randomUUID(), mediaEvent: event => inbox.notify(eventTurn, event) });
   let allowed = true, retained = true, opens = 0, downloads = 0, streams = 0, closed = 0;
   let openGate = deferred(), frameGate = deferred(), closeGate, streamFailure = false;
@@ -87,7 +86,7 @@ printf '[Parsed_showinfo_3 @ fixture] n: 0 pts: 0 pts_time:0\\n[Parsed_showinfo_
   const partial = await media.read(args); assert.equal(partial[0].single().status, 'pending'); assert.equal(partial.length, 2);
   assert.equal(partial[1].single().source.timestampSeconds, 0.125);
   inbox.add('message', 'message', async () => ({ text: 'fixture' })); await delay(20);
-  assert.equal(interrupts, 0); assert(wakes >= 2); assert.equal((await inbox.read(eventTurn)).events.length, 1);
+  assert(wakes >= 2); assert.equal((await inbox.read(eventTurn)).events.length, 1);
   frameGate.resolve(); await until(() => [...media.sessions.values()][0].queries.values().next().value.status === 'ready');
   const ready = await media.read(args); assert.equal(ready[0].single().status, 'ready'); assert.equal(ready.length, 7);
   assert.equal(streams, 1); assert.equal(opens, 1);
@@ -151,5 +150,5 @@ printf '[Parsed_showinfo_3 @ fixture] n: 0 pts: 0 pts_time:0\\n[Parsed_showinfo_
   for (const name of tools.keys()) assert(toolApprovals().enabled_tools.includes(name));
   assert(!toolApprovals().enabled_tools.includes('get_media_frames'));
   await closeTools();
-  console.log('Offline media checks passed: PNG chunk framing, actual timestamps, >3 frames, pending/dedup/cache, guarded notifications, revocation, stable errors, explicit close and acknowledged turn cleanup. Actual media decoding and live model/QQ behavior were not exercised.');
+  console.log('Offline media checks passed: PNG chunk framing, actual timestamps, >3 frames, pending/dedup/cache, turn-bound notifications, revocation, stable errors, explicit close and acknowledged turn cleanup. Actual media decoding and live model/QQ behavior were not exercised.');
 } finally { await media?.close(); await bridge?.close(); await rm(root, { recursive: true, force: true }); }

@@ -154,7 +154,7 @@ try {
   // Real token-bound wait/status IPC and downloader, with synthetic DNS/HTTPS only.
   const waitingTurn = bridge.bind({ id: 'waiting-token', webDomainRequest: (value, signal, { operation = 'request', timeoutMs } = {}) => {
     const checkAccess = async () => { if (signal?.aborted || !active) throw new Error('REPLY_TURN_EXPIRED'); };
-    if (operation === 'wait') return owner.wait(value, { checkAccess, signal, timeoutMs, holdInterruption: () => () => {} });
+    if (operation === 'wait') return owner.wait(value, { checkAccess, signal, timeoutMs });
     return operation === 'status' ? owner.status(value, checkAccess) : owner.request(value, { ...options, checkAccess });
   } });
   assert.equal((await callReplyBridge(bridge.path, { action: 'web_domain_status', turn_id: 'waiting-token', host: 'unrequested.example' })).code, 'TURN_ACTION_NOT_ALLOWED');
@@ -300,7 +300,7 @@ try {
   let launches = 0, clicks = 0;
   const openTurn = bridge.bind({ id: 'open-token', webDomainRequest: (value, signal, { operation = 'request', timeoutMs } = {}) => {
     const checkAccess = async () => { if (signal?.aborted || !active) throw new Error('REPLY_TURN_EXPIRED'); };
-    if (operation === 'wait') return owner.wait(value, { checkAccess, signal, timeoutMs, holdInterruption: () => () => {} });
+    if (operation === 'wait') return owner.wait(value, { checkAccess, signal, timeoutMs });
     return operation === 'status' ? owner.status(value, checkAccess) : owner.request(value, { ...options, checkAccess });
   } });
   const fakeWeb = new WebSession({ eventSocket: bridge.path,
@@ -406,7 +406,7 @@ try {
       try {
         const pendingHost = `mention-${approvalRuns}.approval-example.org`;
         const pending = reader.wait(pendingHost, token);
-        await until(() => binding.turn.contextTasks.size > 0 && inbox.active?.guards.size > 0);
+        await until(() => binding.turn.contextTasks.size > 0);
         if (approvalRuns === 2) {
           const canceled = assert.rejects(pending, /WEB_APPROVAL_CANCELLED|REPLY_TURN_EXPIRED/);
           await approvalService.stopConversation(approvalScope);
@@ -417,12 +417,12 @@ try {
           senderId: 'fixture-member', messageId: 'mention-during-approval', requestId: 'mention',
           content: 'new question', botMentioned: true, timestamp: new Date().toISOString() });
         await until(() => inbox.status().pendingCount === 1);
-        await delay(60); // Three synthetic unread-message deadlines.
-        assert.equal(opts.signal.aborted, false); assert.equal(inbox.active.guards.has('model'), false);
+        await delay(60);
+        assert.equal(opts.signal.aborted, false);
         assert.equal((await approvalService.groupContext.batchStatus(approvalScope)).pendingCount, 1);
         const request = (await approvalService.webAccessRequests.read()).requests.find(item => item.host === pendingHost);
         await approvalService.webAccessRequests.handle('c2c:fixture-admin', `/web-access allow ${request.id}`);
-        assert.equal(await pending, 'approved'); assert.equal(inbox.active.guards.size, 0);
+        assert.equal(await pending, 'approved');
         const input = await opts.onEvents();
         assert(input.events[0].data.messages.some(item => item.messageId === 'mention-during-approval'));
         assert.equal((await approvalService.groupContext.batchStatus(approvalScope)).pendingCount, 0);
@@ -433,7 +433,6 @@ try {
   } });
   approvalService.groupScheduler.close();
   approvalService.notifyAdmins = async report => { await report.beforeSend?.(); };
-  approvalService.lane(approvalScope).events.graceMs = 20;
   await approvalStore.write(approvalService.groupAccess.path(approvalGroup.id), approvalGroup);
   configureWebAccess(approvalStore.root);
   try {
@@ -443,34 +442,31 @@ try {
   } finally { await approvalService.close(); configureWebAccess(root); }
 
   // Closing the IPC binding aborts and awaits an active approval wait.
-  let disconnectedHold = 0;
+  let disconnectChecked = false;
   const disconnectTurn = bridge.bind({ id: 'disconnect-wait', webDomainRequest: (value, signal,
     { operation = 'request', timeoutMs } = {}) => {
-    const checkAccess = async () => { if (signal?.aborted) throw new Error('WEB_APPROVAL_CANCELLED'); };
-    if (operation === 'wait') return owner.wait(value, { checkAccess, signal, timeoutMs,
-      holdInterruption: () => { disconnectedHold++; return () => { disconnectedHold--; }; } });
+    const checkAccess = async () => { disconnectChecked = true; if (signal?.aborted) throw new Error('WEB_APPROVAL_CANCELLED'); };
+    if (operation === 'wait') return owner.wait(value, { checkAccess, signal, timeoutMs });
     return owner.request(value, { ...options, checkAccess });
   } });
   const disconnectWait = client.wait('disconnect-hold.approval-example.org', 'disconnect-wait');
   const disconnected = assert.rejects(disconnectWait, /WEB_APPROVAL_CANCELLED|REPLY_TURN_EXPIRED/);
-  await until(() => disconnectedHold === 1);
-  await disconnectTurn.close(); await disconnected; assert.equal(disconnectedHold, 0);
+  await until(() => disconnectChecked && disconnectTurn.turn.contextTasks.size > 0);
+  await disconnectTurn.close(); await disconnected;
 
-  // Timeout, denial and source revocation all release their backend hold.
+  // Timeout, denial and source revocation settle bounded approval waits.
   for (const outcome of ['timeout', 'denied', 'revoked']) {
     const pendingHost = `${outcome}-hold.approval-example.org`;
     await owner.request(pendingHost, options);
-    const signal = new AbortController(); let held = 0; let revoked = false;
+    const signal = new AbortController(); let checked = false; let revoked = false;
     const waiting = owner.wait(pendingHost, { signal: signal.signal, timeoutMs: outcome === 'timeout' ? 20 : 1000,
-      checkAccess: async () => { if (revoked) throw new Error('COLLECTION_DISABLED'); },
-      holdInterruption: () => { held++; return () => { held--; }; } });
+      checkAccess: async () => { checked = true; if (revoked) throw new Error('COLLECTION_DISABLED'); } });
     const result = outcome === 'revoked' ? assert.rejects(waiting, /COLLECTION_DISABLED/) : waiting;
-    await until(() => held === 1);
+    await until(() => checked);
     if (outcome === 'denied') await decide(pendingHost, 'deny');
     if (outcome === 'revoked') revoked = true;
     const value = await result;
     if (outcome !== 'revoked') assert.equal(value.status, outcome);
-    assert.equal(held, 0);
   }
 
   // Notification uses the ordinary delivery entry, text before buttons; target
