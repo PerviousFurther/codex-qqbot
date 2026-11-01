@@ -2,6 +2,10 @@
 
 Updated: 2026-10-30 UTC. Read [AGENTS.md](AGENTS.md) for constraints, [README.md](README.md) for supported behavior and [architecture](docs/architecture.md) for module contracts. Git records implementation history; this file records deployment ownership, locations and outstanding validation.
 
+## Optional acknowledgement before tool work (2026-11-01)
+
+Shared reply guidance now suggests one optional brief `send_reply` acknowledgement before requested inspection, search or other tool work that may take time, including quoted-message reads. It expresses intent only, requires an existing chat sender, and is not repeated per tool call; substantive claims still require evidence. Syntax, prompt/sending-tool imports and the existing offline `check-mcp-codecs` checkpoint passed. No model or QQ calls were made. Deployment and live expression validation remain operator-owned; services were not restarted.
+
 ## Deployment ownership and locations
 
 The user deploys and validates live QQ behavior. The official Tencent QQBot SDK and its connection/API implementation have been removed at the user's request. SnowLuma source integration is implemented with offline fixtures. The user has deployed the application. During the 2026-10-29 startup investigation it was restart-looping with SNOWLUMA_CONNECTION_ERROR: the running gateway still listened on loopback although saved configuration used 0.0.0.0. With user authorization, the gateway was recreated using the existing Compose file and preserved volumes. After the operator completed QQ login, both OneBot listeners were verified on 0.0.0.0 (3000/3001). The application reported connected, its maintenance socket existed, and an authenticated get_status from the application container returned HTTP 200 / retcode 0 / online=true / good=true. The application started at 2026-10-29 09:19:38 UTC; its 25 prior restart attempts belong to the failed connection/login period. Both containers reported no OOM. No model call or test send was performed during this investigation; live QQ command/reply validation remains with the operator.
