@@ -1,5 +1,13 @@
 # Current handoff
 
+## Browser current-frame readiness (2026-11-03)
+
+Following the media subprocess deployment, the operator reported browser video trouble. Bounded metadata-only inspection found `read_webpage_media` failing with `WEB_MEDIA_FRAME_NOT_READY` after 122 ms at 2026-11-03 15:30:35 UTC. The selected video had no ready frame at capture time; this code is distinct from the ffmpeg loader failure. It does not establish why the particular website had not loaded its frame. No page/chat bodies, player URLs or logged-in content were inspected.
+
+An omitted-timestamp current-frame read now waits up to 15 seconds for player readiness through fixed DOM/media listeners, without starting playback or changing the timestamp. Success, playback/DRM failure and timeout remove listeners/timers. Metadata-only reads remain immediate. A readiness timeout retains the current page and references for explicit observation or player interaction; it never automatically reopens, retries or submits an action. Existing checked network, source identity checks, turn cancellation and 30-second operation budgets remain. Unsupported codecs, blocked resources and pages requiring user interaction remain possible explicit limitations.
+
+Offline web-session, webpage-approval, MCP-codec and media-stream checkpoints passed, plus changed-module syntax/import and whitespace checks. Synthetic DOM/event/timer fixtures verify delayed readiness before screenshot, metadata-only reads, timeout/page retention, listener cleanup, playback/DRM errors and fixed Playwright error decoding. No browser, video playback, model/QQ call or service restart was performed. The user deploys with `docker compose up -d --build bot --no-deps`; website playback and frame capture remain live validation.
+
 ## Media subprocess host-library path (2026-11-03)
 
 The operator rebuilt/recreated the bot with the host application dependency mount, then reported failed video reads. Metadata inspection confirmed the new container is running and the host ffmpeg, ffprobe and shared-library directories are mounted read-only. Version-only subprocess checks reproduced exit 127 with `libavdevice.so.61` missing when the child environment contains only PATH; adding the configured LD_LIBRARY_PATH makes both binaries return version output successfully. The main-to-MCP environment already forwards this path, but `media-decoder.mjs` and `audio-source.mjs` independently discarded it when starting ffprobe/ffmpeg. No matching retained diagnostic event was available in the bounded recent metadata window, so this establishes the loader defect rather than the outcome of any particular video request.

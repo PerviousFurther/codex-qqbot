@@ -1,5 +1,6 @@
 // Offline lifecycle checkpoints: fake browser/turn IPC, no browser or network.
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 import { WebSession } from '../lib/web-session.mjs';
 import { MediaTurnHub } from '../lib/media-turn.mjs';
 import { toolPolicy } from '../lib/tool-policy.mjs';
@@ -55,6 +56,12 @@ await assert.rejects(web.listMedia('one'), /WEB_MEDIA_STALE/);
 assert.equal(web.turn.page, retainedPage); assert.equal(pageCloses, 0);
 retainedPage.listMedia = normalList;
 assert.equal((await web.listMedia('one')).media.length, 1);
+const normalReadMedia = retainedPage.readMedia;
+retainedPage.readMedia = async () => { throw new Error('WEB_MEDIA_FRAME_NOT_READY'); };
+await assert.rejects(web.readMedia('one', { media_id: 'fixture' }), /WEB_MEDIA_FRAME_NOT_READY/);
+assert.equal(web.turn.page, retainedPage); assert.equal(pageCloses, 0); assert.equal(opens, 1);
+retainedPage.readMedia = normalReadMedia;
+assert.equal((await web.readMedia('one', { media_id: 'fixture', capture: false })).seconds, 1);
 await assert.rejects(web.snapshot('two'), /WEB_TURN_MISMATCH/);
 // Queue rejection must leave the original turn usable.
 await web.snapshot('one');
@@ -299,7 +306,7 @@ console.log('Web DOM: bounded projections/HTML, opaque references, stale/navigat
 // Generic player references, real fixed DOM functions and upload ownership.
 {
 const { EventEmitter } = await import('node:events');
-const { WebPlayers, describeWebMedia, seekWebMedia, readWebTextTrack } = await import('../lib/web-players.mjs');
+const { WebPlayers, describeWebMedia, seekWebMedia, readWebTextTrack, waitWebMediaFrame } = await import('../lib/web-players.mjs');
 const { WebUploads } = await import('../lib/web-uploads.mjs');
 const page = new EventEmitter();
 const mediaDocumentBefore = globalThis.document; globalThis.document = {};
@@ -333,6 +340,45 @@ assert(!JSON.stringify(listed).includes('https://'));
 const playerFrame = await players.read({ media_id: mediaId });
 assert.equal(playerFrame.capture, 'video_element'); assert.equal(playerFrame.seconds, 1);
 assert(playerFrame.image.equals(Buffer.from('actual fixture pixels')));
+// Passive current-frame loading waits before screenshotting and retains the ID.
+const mediaEvents = new EventTarget();
+let frameListeners = 0;
+mediaNode.addEventListener = (...args) => { frameListeners++; mediaEvents.addEventListener(...args); };
+mediaNode.removeEventListener = (...args) => { frameListeners--; mediaEvents.removeEventListener(...args); };
+mediaNode.play = () => assert.fail('Current-frame reads must not start playback');
+mediaNode.readyState = 1;
+assert.equal((await players.read({ media_id: mediaId, capture: false })).ready_state, 1);
+assert.equal(frameListeners, 0);
+let screenshotCount = 0;
+const readyScreenshot = mediaHandle.screenshot;
+mediaHandle.screenshot = async () => { screenshotCount++; return readyScreenshot(); };
+const loadingFrame = players.read({ media_id: mediaId });
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(screenshotCount, 0);
+mediaNode.readyState = 2; mediaEvents.dispatchEvent(new Event('loadeddata'));
+assert((await loadingFrame).image.equals(Buffer.from('actual fixture pixels')));
+assert.equal(screenshotCount, 1); assert.equal(frameListeners, 0);
+mediaHandle.screenshot = readyScreenshot;
+// Fake time only for the fixed page function; no browser or 15-second delay.
+mock.timers.enable({ apis: ['setTimeout'] });
+try {
+  mediaNode.readyState = 1;
+  const timedOut = assert.rejects(waitWebMediaFrame(mediaNode), /WEB_MEDIA_FRAME_NOT_READY/);
+  mock.timers.tick(15000); await timedOut; assert.equal(frameListeners, 0);
+  const failedLoad = assert.rejects(waitWebMediaFrame(mediaNode), /WEB_MEDIA_PLAYBACK_ERROR/);
+  mediaNode.error = {}; mediaEvents.dispatchEvent(new Event('error')); await failedLoad;
+  mediaNode.error = null; assert.equal(frameListeners, 0);
+  const encryptedLoad = assert.rejects(waitWebMediaFrame(mediaNode), /WEB_MEDIA_ENCRYPTED/);
+  mediaNode.mediaKeys = {}; mediaEvents.dispatchEvent(new Event('encrypted')); await encryptedLoad;
+  mediaNode.mediaKeys = null; assert.equal(frameListeners, 0);
+} finally { mock.timers.reset(); mediaNode.readyState = 2; }
+mediaHandle.evaluate = async (fn, args) => {
+  if (fn === waitWebMediaFrame) throw new Error('elementHandle.evaluate: Error: WEB_MEDIA_FRAME_NOT_READY\n    at fixture');
+  return normalEvaluate(fn, args);
+};
+await assert.rejects(players.read({ media_id: mediaId }), { message: 'WEB_MEDIA_FRAME_NOT_READY' });
+mediaHandle.evaluate = normalEvaluate;
+
 assert.equal((await players.subtitles({ media_id: mediaId, start: 0, end: 3 })).cues.length, 1);
 assert.equal(mediaNode.textTracks[0].mode, 'hidden');
 await assert.rejects(players.subtitles({ media_id: mediaId, end: 121 }), /WEB_MEDIA_SUBTITLE_RANGE_INVALID/);
