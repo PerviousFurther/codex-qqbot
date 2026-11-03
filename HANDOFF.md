@@ -1,5 +1,13 @@
 # Current handoff
 
+## Slow browser video loading is nonterminal (2026-11-03)
+
+The operator requested more forgiving browser video waits on the low-memory host and continued replies while a player loads. `read_webpage_media.wait_ms` now defaults to 30,000 ms and accepts 0..120,000 ms. Current-frame readiness and explicit seeks use this wait; only this operation receives a larger active budget of max(30,000, wait_ms + 15,000) ms, retaining the separate aggregate approval-wait budget and turn cancellation. Other browser operations keep their existing budgets. Zero permits a quick loading observation; no additional browser process or background decoder is created.
+
+Readiness/seek wait expiry returns a normal `status=loading`, `frame_available=false` result with current player metadata, a fixed reason and optional requested time. It contains no image, asset or claim of inspected pixels. The page remains open within the same turn. Tool descriptions and loading guidance let the model send an honest progress reply, inspect the page, do other work or explicitly read again with a longer wait; slow loading alone does not require concluding the video is inaccessible or ending the turn. No backend retry, page reload, click/submission replay or forced ongoing inference is added. DRM, unsupported ranges/codecs, authorization failures and operation-budget expiry remain explicit; ending the turn still releases the browser.
+
+Five offline checkpoints passed: web-session, webpage approvals, MCP codecs, media streams and feedback routing. Synthetic DOM/timer/IPC fixtures cover longer waits surviving the old 30-second boundary, current-frame/seek loading outcomes, normal MCP encoding without image saves or failure flags, later successful reads, scope revocation and existing error/cancellation boundaries. Changed-module syntax/import and whitespace checks passed. No real browser, video playback, model/QQ call or service restart occurred. The user deploys with `docker compose up -d --build bot --no-deps`; live model choices and website compatibility remain operator validation.
+
 ## Browser current-frame readiness (2026-11-03)
 
 Following the media subprocess deployment, the operator reported browser video trouble. Bounded metadata-only inspection found `read_webpage_media` failing with `WEB_MEDIA_FRAME_NOT_READY` after 122 ms at 2026-11-03 15:30:35 UTC. The selected video had no ready frame at capture time; this code is distinct from the ffmpeg loader failure. It does not establish why the particular website had not loaded its frame. No page/chat bodies, player URLs or logged-in content were inspected.

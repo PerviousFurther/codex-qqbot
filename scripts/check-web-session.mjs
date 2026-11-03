@@ -5,6 +5,7 @@ import { WebSession } from '../lib/web-session.mjs';
 import { MediaTurnHub } from '../lib/media-turn.mjs';
 import { toolPolicy } from '../lib/tool-policy.mjs';
 import { registerWebTools } from '../lib/tools/web.mjs';
+import { toolRegistrar } from '../lib/tools/register.mjs';
 import { z } from 'zod';
 
 let cleanup, launches = 0, browserCloses = 0, opens = 0, pageCloses = 0, checks = 0;
@@ -57,11 +58,26 @@ assert.equal(web.turn.page, retainedPage); assert.equal(pageCloses, 0);
 retainedPage.listMedia = normalList;
 assert.equal((await web.listMedia('one')).media.length, 1);
 const normalReadMedia = retainedPage.readMedia;
-retainedPage.readMedia = async () => { throw new Error('WEB_MEDIA_FRAME_NOT_READY'); };
-await assert.rejects(web.readMedia('one', { media_id: 'fixture' }), /WEB_MEDIA_FRAME_NOT_READY/);
+retainedPage.readMedia = async () => ({ status: 'loading', frame_available: false });
+assert.equal((await web.readMedia('one', { media_id: 'fixture' })).status, 'loading');
 assert.equal(web.turn.page, retainedPage); assert.equal(pageCloses, 0); assert.equal(opens, 1);
 retainedPage.readMedia = normalReadMedia;
 assert.equal((await web.readMedia('one', { media_id: 'fixture', capture: false })).seconds, 1);
+// A long media wait has its own larger operation budget, retaining one page.
+mock.timers.enable({ apis: ['setTimeout'] });
+try {
+  retainedPage.readMedia = async options => {
+    assert.equal(options.wait_ms, 60000);
+    await new Promise(resolve => setTimeout(resolve, 40000));
+    return { status: 'loading', frame_available: false };
+  };
+  const slowRead = web.readMedia('one', { media_id: 'fixture', wait_ms: 60000 });
+  await new Promise(resolve => setImmediate(resolve));
+  mock.timers.tick(31000);
+  assert.equal(web.turn.operationSignal.aborted, false); assert.equal(web.turn.page, retainedPage);
+  mock.timers.tick(9000);
+  assert.equal((await slowRead).status, 'loading'); assert.equal(pageCloses, 0);
+} finally { mock.timers.reset(); retainedPage.readMedia = normalReadMedia; }
 await assert.rejects(web.snapshot('two'), /WEB_TURN_MISMATCH/);
 // Queue rejection must leave the original turn usable.
 await web.snapshot('one');
@@ -184,6 +200,9 @@ registerWebTools((name, description, schema, action) => tools.set(name, { descri
 for (const name of tools.keys()) assert(Object.hasOwn(toolPolicy(), name));
 assert(!Object.hasOwn(toolPolicy(), 'render_webpage'));
 const turnId = '00000000-0000-4000-8000-000000000000';
+assert.equal(tools.get('read_webpage_media').schema.parse({ turn_id: turnId, media_id: turnId }).wait_ms, 30000);
+assert(tools.get('read_webpage_media').schema.safeParse({ turn_id: turnId, media_id: turnId, wait_ms: 120000 }).success);
+assert(!tools.get('read_webpage_media').schema.safeParse({ turn_id: turnId, media_id: turnId, wait_ms: 120001 }).success);
 assert(!tools.get('click_webpage').schema.safeParse({ turn_id: turnId, x: 1280, y: 0 }).success);
 assert(!tools.get('press_webpage').schema.safeParse({ turn_id: turnId, key: 'Control+O' }).success);
 assert(!tools.get('type_webpage').schema.safeParse({ turn_id: turnId, text: 'x'.repeat(6001) }).success);
@@ -193,16 +212,35 @@ assert(!tools.get('screenshot_webpage').schema.safeParse({ turn_id: '00000000-00
   clip: { x: 1200, y: 0, width: 200, height: 100 } }).success);
 // Verify the registered screenshot endpoint rechecks source access before
 // publishing pixels acquired while collection is revoked.
-let permitted = true, saved = 0;
+let permitted = true, saved = 0, revokeLoading = false;
 const endpoints = new Map();
 registerWebTools((name, _description, _schema, action) => endpoints.set(name, action), {}, {
   scope: 'group:fixture', store: { root: '/fixture', read: async () => ({ allowed: permitted }) },
   stageImages: { ensure: async () => {}, save: async () => { saved++; return { mimeType: 'image/jpeg', asset_id: 'fixture' }; } },
-  webSession: { snapshot: async () => { permitted = false; return { image: Buffer.from('fixture'), url: 'https://github.com/' }; } },
+  webSession: { snapshot: async () => { permitted = false; return { image: Buffer.from('fixture'), url: 'https://github.com/' }; },
+    readMedia: async (_turnId, options) => { assert.equal(options.wait_ms, 60000); if (revokeLoading) permitted = false;
+      return { status: 'loading', frame_available: false, media_id: 'fixture', url: 'https://github.com/' }; } },
 });
 await assert.rejects(endpoints.get('screenshot_webpage')({ turn_id: 'fixture' }), /GROUP_MESSAGES_DISABLED/);
 assert.equal(permitted, false);
 assert.equal(saved, 0);
+permitted = true;
+const loadingStreams = await endpoints.get('read_webpage_media')({ turn_id: 'fixture', capture: true, wait_ms: 60000 });
+assert.equal(loadingStreams.length, 1);
+assert.equal(loadingStreams[0].single().status, 'loading'); assert.equal(saved, 0);
+revokeLoading = true;
+await assert.rejects(endpoints.get('read_webpage_media')({ turn_id: 'fixture', capture: true, wait_ms: 60000 }), /GROUP_MESSAGES_DISABLED/);
+assert.equal(saved, 0);
+// Verify normal MCP encoding, without failure flags, image blocks or assets.
+permitted = true; revokeLoading = false;
+let encodedLoading;
+const registerLoading = toolRegistrar({ registerTool: (_name, _metadata, action) => { encodedLoading = action; } }, toolPolicy());
+registerLoading('read_webpage_media', 'fixture', {}, endpoints.get('read_webpage_media'));
+const encoded = await encodedLoading({ turn_id: 'fixture', capture: true, wait_ms: 60000 });
+assert.notEqual(encoded.isError, true); assert.equal(encoded.content.length, 1);
+assert.equal(encoded.content[0].type, 'text');
+assert.equal(JSON.parse(encoded.content[0].text).status, 'loading'); assert.equal(saved, 0);
+
 console.log('Web session: reuse, navigation, early/turn close, launch cancellation, policy and schemas passed.');
 
 // DOM projection/edit checks use synthetic element handles, never Chromium.
@@ -364,7 +402,7 @@ mock.timers.enable({ apis: ['setTimeout'] });
 try {
   mediaNode.readyState = 1;
   const timedOut = assert.rejects(waitWebMediaFrame(mediaNode), /WEB_MEDIA_FRAME_NOT_READY/);
-  mock.timers.tick(15000); await timedOut; assert.equal(frameListeners, 0);
+  mock.timers.tick(30000); await timedOut; assert.equal(frameListeners, 0);
   const failedLoad = assert.rejects(waitWebMediaFrame(mediaNode), /WEB_MEDIA_PLAYBACK_ERROR/);
   mediaNode.error = {}; mediaEvents.dispatchEvent(new Event('error')); await failedLoad;
   mediaNode.error = null; assert.equal(frameListeners, 0);
@@ -376,7 +414,9 @@ mediaHandle.evaluate = async (fn, args) => {
   if (fn === waitWebMediaFrame) throw new Error('elementHandle.evaluate: Error: WEB_MEDIA_FRAME_NOT_READY\n    at fixture');
   return normalEvaluate(fn, args);
 };
-await assert.rejects(players.read({ media_id: mediaId }), { message: 'WEB_MEDIA_FRAME_NOT_READY' });
+const stillLoading = await players.read({ media_id: mediaId, wait_ms: 60000 });
+assert.equal(stillLoading.status, 'loading'); assert.equal(stillLoading.frame_available, false);
+assert.equal(stillLoading.code, 'WEB_MEDIA_FRAME_NOT_READY'); assert.equal(stillLoading.image, undefined);
 mediaHandle.evaluate = normalEvaluate;
 
 assert.equal((await players.subtitles({ media_id: mediaId, start: 0, end: 3 })).cues.length, 1);
@@ -393,7 +433,7 @@ const errorSession = new WebSession({ eventSocket: '/fixture-errors', watch: asy
   check: async () => {}, assertActive: () => {}, close: async () => {},
 }) });
 const { toolFailure } = await import('../lib/tools/register.mjs');
-for (const code of ['WEB_MEDIA_SEEK_TIMEOUT', 'WEB_MEDIA_TIMESTAMP_MISMATCH',
+for (const code of ['WEB_MEDIA_TIMESTAMP_MISMATCH',
   'WEB_MEDIA_OUTSIDE_SEEKABLE_RANGE', 'WEB_MEDIA_PLAYBACK_ERROR',
   'WEB_MEDIA_ENCRYPTED', 'WEB_MEDIA_FRAME_CALLBACK_UNSUPPORTED', 'WEB_MEDIA_SEEK_FAILED']) {
   mediaHandle.evaluate = async (fn, args) => {
@@ -408,6 +448,13 @@ for (const code of ['WEB_MEDIA_SEEK_TIMEOUT', 'WEB_MEDIA_TIMESTAMP_MISMATCH',
   const blocks = await result.content[0].to('mcp.content').single();
   assert.equal(JSON.parse(blocks[0].text).code, code);
 }
+mediaHandle.evaluate = async (fn, args) => {
+  if (fn === seekWebMedia) throw new Error('elementHandle.evaluate: Error: WEB_MEDIA_SEEK_TIMEOUT');
+  return originalEvaluate(fn, args);
+};
+const seekLoading = await players.read({ media_id: mediaId, seconds: 2 });
+assert.equal(seekLoading.status, 'loading'); assert.equal(seekLoading.requested_seconds, 2);
+assert.equal(seekLoading.code, 'WEB_MEDIA_SEEK_TIMEOUT'); assert.equal(seekLoading.image, undefined);
 for (const message of ['private text WEB_MEDIA_SEEK_TIMEOUT',
   'elementHandle.evaluate: Error: WEB_MEDIA_UNKNOWN',
   'elementHandle.evaluate: Error: private URL\nWEB_MEDIA_SEEK_TIMEOUT']) {
@@ -451,11 +498,11 @@ seeking.currentTime = 2; seeking.pause = () => {}; seeking.play = async () => {}
 seeking.addEventListener = seeking.on; seeking.removeEventListener = seeking.off;
 seeking.requestVideoFrameCallback = callback => { queueMicrotask(() => callback(0, { mediaTime: 2 })); return 1; };
 seeking.cancelVideoFrameCallback = () => {};
-assert.equal(await seekWebMedia(seeking, 2), 2);
+assert.equal(await seekWebMedia(seeking, { seconds: 2 }), 2);
 assert.equal(seeking.listenerCount('error'), 0); assert.equal(seeking.listenerCount('seeked'), 0);
-await assert.rejects(seekWebMedia(seeking, 10), /WEB_MEDIA_OUTSIDE_SEEKABLE_RANGE/);
+await assert.rejects(seekWebMedia(seeking, { seconds: 10 }), /WEB_MEDIA_OUTSIDE_SEEKABLE_RANGE/);
 seeking.requestVideoFrameCallback = callback => { queueMicrotask(() => callback(0, { mediaTime: 8 })); return 1; };
-await assert.rejects(seekWebMedia(seeking, 2), /WEB_MEDIA_TIMESTAMP_MISMATCH/);
+await assert.rejects(seekWebMedia(seeking, { seconds: 2 }), /WEB_MEDIA_TIMESTAMP_MISMATCH/);
 
 let fileAllowed = true, chosen, fileChecks = 0;
 const file = { name: 'fixture.bin', mimeType: 'application/octet-stream', bytes: Buffer.alloc(70000, 65),
