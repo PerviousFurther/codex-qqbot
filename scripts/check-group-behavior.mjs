@@ -23,6 +23,7 @@ import { ChatDelivery } from '../lib/chat-delivery.mjs';
 import { ChatResponse } from '../lib/chat-response.mjs';
 import { DeliveryDiagnostics } from '../lib/delivery-errors.mjs';
 import { VideoController } from '../lib/controller.mjs';
+import { agentInput } from '../lib/agent-input.mjs';
 
 const originalAdminIds = process.env.WATCH_ADMIN_IDS;
 const root = await mkdtemp(join(tmpdir(), 'watch-group-check-'));
@@ -332,6 +333,30 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
   assert.equal(groupDecision({ ...group, taskBlocked: 'SEND_FAILED' }, { ...status, pendingMentions: 1 }, now).due, null);
   assert.equal(groupDecision({ ...group, listen: false }, { ...status, pendingMentions: 1 }, now).due, null);
   assert.equal(groupPolicy(group).contextMinutes, 10);
+  assert.equal(groupPolicy(group).contextMessages, 40);
+  for (const value of [0, 1, 100000, Number.MAX_SAFE_INTEGER]) {
+    const policy = groupPolicy({ schedule: { contextMinutes: value, contextMessages: value } });
+    assert.equal(policy.contextMinutes, value); assert.equal(policy.contextMessages, value);
+  }
+  for (const value of [-1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    const policy = groupPolicy({ schedule: { contextMinutes: value, contextMessages: value } });
+    assert.equal(policy.contextMinutes, 10); assert.equal(policy.contextMessages, 40);
+  }
+  const configurableScope = 'group:configurable-context';
+  for (let i = 0; i < 45; i++) await appendGroup({ groupOpenid: 'configurable-context', senderId: 'fixture',
+    messageId: `configurable-${i}`, content: 'x'.repeat(1100), timestamp: new Date(now - 3600000).toISOString() });
+  assert.equal((await context.snapshot(configurableScope, { batch: true })).messages.length, 0);
+  assert.equal((await context.snapshot(configurableScope, { batch: true, contextMinutes: 0 })).messages.length, 40);
+  const unlimited = await context.snapshot(configurableScope, { batch: true, contextMinutes: 0, contextMessages: 0 });
+  assert.equal(unlimited.messages.length, 45);
+  const modelInput = JSON.parse(agentInput({ text: '', groupContext: unlimited }));
+  assert.equal(modelInput.components[0].components.length, 45);
+  assert(JSON.stringify(unlimited.messages).length > 12000);
+  assert.equal((await context.snapshot(configurableScope, { batch: true, contextMinutes: 100000, contextMessages: 1 })).messages.length, 1);
+  assert.equal((await context.batchStatus(configurableScope, { contextMinutes: 0 })).pendingCount, 45);
+  assert.equal((await context.snapshot(configurableScope, { batch: true, contextMinutes: Number.MAX_SAFE_INTEGER, contextMessages: Number.MAX_SAFE_INTEGER })).messages.length, 45);
+  await context.markSupplied(configurableScope, unlimited.messages.map(row => row.messageId), unlimited.epoch);
+  assert.equal((await context.snapshot(configurableScope, { batch: true, contextMinutes: 0, contextMessages: 0 })).messages.length, 0);
 
   assert.equal(contextTime('2026-10-25T04:09:37Z'), '26/10/25-12:09');
   assert.equal(contextTime('2026-12-31T16:05:00Z'), '27/01/01-00:05');
@@ -366,6 +391,9 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
   assert.deepEqual(recalled.messages.map(row => row.messageId), ['recent', 'latest']);
   const older = (await tools.get('recall_group_context')({ since: new Date(now - 900000).toISOString() }))[0].single();
   assert.equal(older.messages.length, 3);
+  await store.write(join(root, 'groups', `${id}.json`), { ...group, schedule: { ...group.schedule, contextMinutes: 0 } });
+  assert.equal((await tools.get('recall_group_context')({}))[0].single().messages.length, 3);
+  await store.write(join(root, 'groups', `${id}.json`), group);
 
   // Notification options must not resume a stopped group or release another sender's reservation.
   const stopped = { ...group, taskBlocked: 'SEND_FAILED', pushPending: true, pushOwner: 'existing' };
@@ -377,6 +405,16 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
   assert.equal(stopped.toolMonitor, false);
   assert.equal(stopped.taskBlocked, 'SEND_FAILED');
   assert.equal(stopped.pushOwner, 'existing');
+  for (const field of ['context', 'messages']) {
+    for (const value of ['0', '1', '100000']) {
+      await settings.handle(`/group schedule ${id} ${field} ${value}`, 'c2c:admin');
+      assert.equal(groupPolicy(stopped)[field === 'context' ? 'contextMinutes' : 'contextMessages'], Number(value));
+    }
+    await settings.handle(`/group schedule ${id} ${field} -1`, 'c2c:admin');
+    assert.equal(groupPolicy(stopped)[field === 'context' ? 'contextMinutes' : 'contextMessages'], 100000);
+  }
+  assert.equal(stopped.taskBlocked, 'SEND_FAILED'); assert.equal(stopped.pushOwner, 'existing');
+
   assert(!settings.schedule(group).buttons.rows.flat().some(button => button.command.includes('interval')));
 
   // Group progress and tool events go to the shared administrator notifier;
@@ -521,6 +559,14 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
   await controller.messages.handle({ kind: 'c2c', senderId: 'admin', messageId: 'long-private',
     content: 'x'.repeat(20000), timestamp: new Date().toISOString() }, async () => {});
   assert.equal(calls, 5);
+  await controller.groupAccess.update(id, item => { item.schedule = { ...item.schedule, contextMinutes: 0 }; });
+  await controller.run(scope, 'unlimited window', checkpoint);
+  const resetsAfterChange = resets;
+  assert.equal(checkpoint.groupContextExpiresAt, null);
+  checkpoint.groupContextExpiresAt = Date.now() - 1;
+  await controller.run(scope, 'unlimited window continues', checkpoint);
+  assert.equal(resets, resetsAfterChange);
+
   assert.equal((await controller.messageRecords.find('c2c:admin', 'long-private')).components[0].text.length, 20000);
   // Unsupported detail blobs cannot break retained-original recall or batches.
   const formatScope = 'group:format-fixture';

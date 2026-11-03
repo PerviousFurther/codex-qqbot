@@ -54,7 +54,7 @@ try {
     '/preferences', '/preferences topics', '/preferences avoid', '/preferences duration', '/preferences style',
     '/persona', '/persona custom',
     '/models', '/models 2', '/thinking', '/groups', `/group view ${id}`, `/group more ${id}`,
-    `/group schedule ${id}`, ...['chars', 'count', 'wait', 'context', 'idle'].map(field => `/group schedule ${id} ${field}`),
+    `/group schedule ${id}`, ...['chars', 'count', 'wait', 'context', 'messages', 'idle'].map(field => `/group schedule ${id} ${field}`),
     `/group-models ${id}`, `/group-thinking ${id}`, `/group-memory ${id}`,
     '/memory', '/contents', '/stop', '/help', '/status', '/context-sharing'];
   for (const command of pages) {

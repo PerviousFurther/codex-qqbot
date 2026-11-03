@@ -1,5 +1,11 @@
 # Current handoff
 
+## Configurable group context (2026-11-03)
+
+Source now exposes per-group automatic context count (`/group schedule GROUP_ID messages NUMBER`, default 40) and time window (`/group schedule GROUP_ID context MINUTES`, default 10). Zero disables the selected bound; nonnegative safe integers have no additional product bounds. Both initial discussion input and active-turn intake use the count. The old aggregate 12,000-character batch cap is removed; record folding and seven-day original retention remain. Zero time also disables automatic group-thread expiry and makes default recall cover retained originals. Existing settings need no migration; no records or permissions are rewritten.
+
+Offline group behavior, administrator UI, content codecs, message-detail/images and conversation-event checkpoints passed with synthetic data; no live model/QQ/browser call or service restart was performed. The user deploys the application using the existing application deployment procedure below, preserving all volumes, switches and stops. Live QQ validation remains operator-owned.
+
 Updated: 2026-10-30 UTC. Read [AGENTS.md](AGENTS.md) for constraints, [README.md](README.md) for supported behavior and [architecture](docs/architecture.md) for module contracts. Git records implementation history; this file records deployment ownership, locations and outstanding validation.
 
 ## Optional acknowledgement before tool work (2026-11-01)
