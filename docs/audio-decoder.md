@@ -41,7 +41,7 @@ The main bot dependency tree/startup does not require native ASR. Install the is
 npm install --prefix audio-runtime --omit=dev --no-audit --no-fund
 ```
 
-The manifest pins `sherpa-onnx-node` to 2.0.0 and `silk-wasm` to 3.7.1. Keep the generated lockfile for repeatable local installations. The runtime must be installed for the target OS/architecture; copying host native modules into a different container is unsupported. `ffmpeg` must also be installed in the environment using the local-file adapter. The Docker build includes ffmpeg; the opt-in `WATCH_AUDIO_RUNTIME=true` build argument adds the native ASR/SILK packages. Deployment commands belong in [HANDOFF](../HANDOFF.md). A caller may specify another installation directory with `runtime` / `--runtime` (the directory containing its `package.json` and `node_modules`).
+The manifest pins `sherpa-onnx-node` to 2.0.0 and `silk-wasm` to 3.7.1. Keep the generated lockfile for repeatable local installations. The runtime must be installed for the target OS/architecture; copying host native modules into a different container is unsupported. `ffmpeg` must also be installed in the environment using the local-file adapter. The deployed container reuses host ffmpeg through a read-only mount; the opt-in `WATCH_AUDIO_RUNTIME=true` build argument adds the native ASR/SILK packages. Deployment commands belong in [HANDOFF](../HANDOFF.md). A caller may specify another installation directory with `runtime` / `--runtime` (the directory containing its `package.json` and `node_modules`).
 
 For this deployment, the host download helper and the read-only model mount are documented in [HANDOFF](../HANDOFF.md). `scripts/download-audio-models.sh HOST_MODEL_DIRECTORY` prepares the two models without entering a container.
 

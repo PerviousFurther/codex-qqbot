@@ -27,6 +27,39 @@ function fixture(options = {}) {
   return { adapter, rpc, session, started, notify, complete };
 }
 
+// The MCP launcher has an explicit environment: host library mounts must reach
+// the process that actually launches Chromium and ffmpeg, without QQ secrets.
+const originalLibraryPath = process.env.LD_LIBRARY_PATH;
+const originalQqToken = process.env.SNOWLUMA_TOKEN;
+try {
+  process.env.SNOWLUMA_TOKEN = 'fixture-secret';
+  for (const libraryPath of ['/opt/host-libs:/opt/host-libs/blas', undefined]) {
+    if (libraryPath === undefined) delete process.env.LD_LIBRARY_PATH;
+    else process.env.LD_LIBRARY_PATH = libraryPath;
+    for (const resume of [false, true]) {
+      const adapter = new CodexAdapter();
+      let submitted;
+      const session = { rpc: { request: async (method, params) => {
+        submitted = { method, params };
+        return { thread: { id: 'fixture-thread' }, sandbox: { type: 'readOnly' }, approvalPolicy: 'never' };
+      } }, bridge: { path: '/tmp/fixture-event.sock' } };
+      adapter.session = async () => session;
+      await adapter.prepare({ scope: 'c2c:fixture', checkpoint: resume ? { threadId: 'fixture-thread' } : {} });
+      assert.equal(submitted.method, resume ? 'thread/resume' : 'thread/start');
+      const env = submitted.params.config.mcp_servers.video.env;
+      assert.equal(env.LD_LIBRARY_PATH, libraryPath);
+      assert.equal(env.WATCH_SCOPE, 'c2c:fixture');
+      assert.equal(env.SNOWLUMA_TOKEN, undefined);
+      assert.equal(Object.hasOwn(env, 'LD_LIBRARY_PATH'), libraryPath !== undefined);
+    }
+  }
+} finally {
+  if (originalLibraryPath === undefined) delete process.env.LD_LIBRARY_PATH;
+  else process.env.LD_LIBRARY_PATH = originalLibraryPath;
+  if (originalQqToken === undefined) delete process.env.SNOWLUMA_TOKEN;
+  else process.env.SNOWLUMA_TOKEN = originalQqToken;
+}
+
 const f = fixture(); assert.equal(f.adapter.turnTimeoutMs, 0);
 const updates = []; const toolUpdates = [];
 const running = f.adapter.run({ scope: 'c2c:fixture', text: 'fixture', onUpdate: event => toolUpdates.push(event),

@@ -29,6 +29,56 @@ services:
       WATCH_AUDIO_MODEL_DIR: ${WATCH_AUDIO_MODEL_DIR:-/models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25}
       WATCH_AUDIO_VAD_MODEL: ${WATCH_AUDIO_VAD_MODEL:-/models/silero_vad.onnx}
     volumes:
+      # Share the pinned application packages; missing directories must fail closed.
+      - type: bind
+        source: ${WATCH_HOST_NODE_MODULES_DIR:-./node_modules}
+        target: /app/node_modules
+        read_only: true
+        bind:
+          create_host_path: false
+      # Debian 13 amd64 system dependencies; keep the image's own library paths.
+      - type: bind
+        source: /usr/lib/x86_64-linux-gnu
+        target: /opt/host-libs
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /usr/bin/ffmpeg
+        target: /usr/local/bin/ffmpeg
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /usr/bin/ffprobe
+        target: /usr/local/bin/ffprobe
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /usr/share/fonts
+        target: /usr/share/fonts
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/fonts
+        target: /etc/fonts
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /usr/share/fontconfig
+        target: /usr/share/fontconfig
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/ssl/certs/ca-certificates.crt
+        target: /etc/ssl/certs/ca-certificates.crt
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ./runtime
         target: /data
