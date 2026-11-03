@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { MessageMedia } from '../lib/message-media.mjs';
-import { MediaDecoder, mediaSelection, pngFrames } from '../lib/media-decoder.mjs';
+import { fileAudioStream } from '../lib/audio-source.mjs';
+import { MediaDecoder, mediaSelection, pngFrames, runMediaProcess } from '../lib/media-decoder.mjs';
 import { ReplyBridge, callReplyBridge } from '../lib/reply-bridge.mjs';
 import { ConversationEvents } from '../lib/conversation-events.mjs';
 import { registerMessageMediaTools } from '../lib/tools/message-media.mjs';
@@ -18,6 +19,34 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 const root = await mkdtemp(join(tmpdir(), 'watch-media-check-'));
 let bridge, media;
 try {
+  // Exercise the actual process boundaries with synthetic executables: host
+  // library paths survive isolation, while QQ secrets remain excluded.
+  const environmentChild = join(root, 'environment-child');
+  const pcmInput = join(root, 'synthetic-audio');
+  await writeFile(pcmInput, 'synthetic input');
+  const originalLibraryPath = process.env.LD_LIBRARY_PATH;
+  const originalToken = process.env.SNOWLUMA_TOKEN;
+  try {
+    process.env.SNOWLUMA_TOKEN = 'fixture-secret';
+    for (const libraryPath of ['/fixture/media-libs', undefined]) {
+      if (libraryPath === undefined) delete process.env.LD_LIBRARY_PATH;
+      else process.env.LD_LIBRARY_PATH = libraryPath;
+      await writeFile(environmentChild, `#!/bin/sh
+[ "\${LD_LIBRARY_PATH-unset}" = "${libraryPath ?? 'unset'}" ] || exit 41
+[ "\${SNOWLUMA_TOKEN-unset}" = "unset" ] || exit 42
+printf '\\000\\000\\000\\000'
+`, { mode: 0o700 });
+      assert.deepEqual(await runMediaProcess(environmentChild, [], { maxBytes: 4 }), Buffer.alloc(4));
+      const pcm = await Array.fromAsync(fileAudioStream(pcmInput, { ffmpeg: environmentChild }));
+      assert.equal(pcm.length, 1); assert.deepEqual([...pcm[0].samples], [0]);
+    }
+  } finally {
+    if (originalLibraryPath === undefined) delete process.env.LD_LIBRARY_PATH;
+    else process.env.LD_LIBRARY_PATH = originalLibraryPath;
+    if (originalToken === undefined) delete process.env.SNOWLUMA_TOKEN;
+    else process.env.SNOWLUMA_TOKEN = originalToken;
+  }
+
   assert.deepEqual(mediaSelection({ timestamps: [2, 0, 2, 1] }), { timestamps: [0, 1, 2] });
   assert.deepEqual(mediaSelection(), { timestamps: [] });
   assert.throws(() => mediaSelection({ start: 0, end: 100, interval: 1 }), /MEDIA_QUERY_TOO_LARGE/);

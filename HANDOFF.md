@@ -1,5 +1,13 @@
 # Current handoff
 
+## Media subprocess host-library path (2026-11-03)
+
+The operator rebuilt/recreated the bot with the host application dependency mount, then reported failed video reads. Metadata inspection confirmed the new container is running and the host ffmpeg, ffprobe and shared-library directories are mounted read-only. Version-only subprocess checks reproduced exit 127 with `libavdevice.so.61` missing when the child environment contains only PATH; adding the configured LD_LIBRARY_PATH makes both binaries return version output successfully. The main-to-MCP environment already forwards this path, but `media-decoder.mjs` and `audio-source.mjs` independently discarded it when starting ffprobe/ffmpeg. No matching retained diagnostic event was available in the bounded recent metadata window, so this establishes the loader defect rather than the outcome of any particular video request.
+
+Both ffprobe/frame/conversion and audio-extraction subprocess owners now forward only PATH and optional LD_LIBRARY_PATH. QQ secrets and other unrelated environment variables remain excluded. No additional decoder mount, package installation or data migration is needed. The earlier main-process loader validation missed this child-process boundary. Offline media-stream, media-audio, file and content-codec checkpoints passed; synthetic executable fixtures cover present/absent library paths, actual video/audio process boundaries and secret exclusion. The patched process owner also returned ffprobe/ffmpeg version output inside the deployed container through the read-only source mount. No video/audio decoding, browser/model/QQ call or service restart was used for validation.
+
+The user deploys with `docker compose up -d --build bot --no-deps`, preserving settings, stopped tasks and volumes. Source is fixed; the running image still needs that rebuild. Live QQ video reading remains operator validation.
+
 ## Shared host application packages (2026-11-03)
 
 The operator rebuilt/recreated the bot successfully before requesting removal of duplicated npm packages. Source now removes the main application `npm ci` layer and mounts `${WATCH_HOST_NODE_MODULES_DIR:-./node_modules}` read-only at `/app/node_modules`, rejecting missing host directories. Startup checks direct dependency versions against the image's package lock before importing Playwright. The existing host main dependency directory is approximately 70 MiB. No local `audio-runtime/node_modules` exists, so the separate opt-in audio-runtime installation remains in the image. Codex, browser, system-library, media/font/certificate and model mounts remain unchanged.
