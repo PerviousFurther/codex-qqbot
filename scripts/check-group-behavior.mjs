@@ -270,7 +270,10 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
       const groupScope = 'group:sl~123456~777777';
       const beforeNotice = (await c.groupContext.batchStatus(groupScope)).pendingCount;
       await channel.receive({ ...pokeNotice, group_id: 777777 });
-      assert.equal((await c.groupContext.batchStatus(groupScope)).pendingCount, beforeNotice + 1);
+      const pokeStatus = await c.groupContext.batchStatus(groupScope);
+      assert.equal(pokeStatus.pendingCount, beforeNotice + 1);
+      assert(pokeStatus.pendingMentions > 0);
+      assert.equal(groupDecision(await c.groupAccess.read(group.id),pokeStatus).due <= Date.now(),true);
       assert.equal(queued.length, queueCount + 1); assert.equal(delivered.length, sendCount);
       await c.groupAccess.update(group.id, g => { g.listen = false; });
       await channel.receive({ ...pokeNotice, group_id: 777777 });
@@ -319,7 +322,7 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
   const now = Date.now();
   const group = { id, openid: 'fixture', allowed: true, listen: true, engage: true, observedAt: new Date(now).toISOString() };
   const status = { pendingCount: 1, pendingChars: 1, firstPendingAt: now - 600000,
-    lastMessageAt: now - 10000, lastBatchAt: now, retryAt: 0, idleReserved: 0 };
+    lastMessageAt: now - 10000, lastBatchAt: now, retryAt: 0 };
   assert.equal(groupDecision(group, status, now).due, now + 170000);
   assert.equal(groupDecision(group, { ...status, lastMessageAt: now }, now).due, now + 180000);
   assert.equal(groupDecision(group, { ...status, lastMessageAt: now - 180000 }, now).due, now);
@@ -332,6 +335,7 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
   assert.equal(groupDecision(group, { ...status, pendingMentions: 1, retryAt: now + 5000 }, now).due, now + 5000);
   assert.equal(groupDecision({ ...group, taskBlocked: 'SEND_FAILED' }, { ...status, pendingMentions: 1 }, now).due, null);
   assert.equal(groupDecision({ ...group, listen: false }, { ...status, pendingMentions: 1 }, now).due, null);
+  assert.equal(groupDecision({...group,push:true},{...status,pendingCount:0},now).kind,'waiting');
   assert.equal(groupPolicy(group).contextMinutes, 10);
   assert.equal(groupPolicy(group).contextMessages, 40);
   for (const value of [0, 1, 100000, Number.MAX_SAFE_INTEGER]) {
@@ -423,7 +427,7 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
   const progressMessages = []; const progressEvents = []; const feedback = [];
   let progressSender; let progressRuns = 0; let progressDeliveries = 0; let silent = false;
   const progressGroups = new GroupAccess(store);
-  const progressPush = new GroupPush(progressGroups, context, async (_openid, text, options) => {
+  const progressPush = new GroupPush(progressGroups, async (_openid, text, options) => {
     await options.beforeSend(); progressMessages.push(text);
   }, () => 'failed', (state, details) => progressEvents.push({ state, ...details }));
   const progressTasks = new ConversationRequests({ groupAccess: progressGroups, groupContext: context, store, lane: () => progressLane,

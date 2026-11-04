@@ -422,7 +422,6 @@ await assert.rejects(owner.search('赞',async()=>{}),/SNOWLUMA_CONNECTION_UNAVAI
   await controller.groupAccess.update(scopeId(source), row => { row.engage = true; });
   inspectRun = async options => { assert.equal(options.onChatContext, undefined); };
   await controller.run('c2c:operator', 'fixture', {}, { background: true, purpose: 'discover' });
-  await controller.run(source, 'fixture', {}, { background: true, purpose: 'warmup', onReply: async () => {} });
   // Text budgets paginate instead of expanding media/forwarded components.
   for (let i = 0; i < 15; i++) await controller.messageRecords.capture('c2c:person', message('c2c', 'person', 'x'.repeat(1200)), false);
   const bounded = await controller.messageRecords.contextPage('c2c:person', {});

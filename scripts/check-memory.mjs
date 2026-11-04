@@ -16,7 +16,7 @@ const store = new Store(root); const scope = 'group:fixture'; const id = scopeId
 let controller;
 try {
   const group = { id, openid: 'fixture', allowed: true, listen: true, engage: true,
-    schedule: { warmup: true }, observedAt: new Date().toISOString() };
+    observedAt: new Date().toISOString() };
   await store.write(join(root, 'groups', `${id}.json`), group);
   const a = new MemoryFiles(store, scope); const b = new MemoryFiles(store, 'c2c:admin');
   assert.deepEqual((await a.list()).files.map(row => row.name), ['AGENTS.md']);
@@ -66,15 +66,10 @@ try {
   let phase = 'batch'; let sent = 0; const checked = [];
   const adapter = { reset: async () => {}, run: async options => {
     const aliases = options.replyTargets.map(target => target.id);
-    if (phase === 'warmup') {
-      assert.deepEqual(aliases, ['current']);
-      await assert.rejects(options.onReply('help', 'admin:1'), /REPLY_TARGET_NOT_ALLOWED/);
-    } else {
-      assert.deepEqual(aliases, ['current', 'admin:1']);
-      if (phase === 'revoked') {
-        await assert.rejects(options.onReply('help', 'admin:1'), /ENGAGE_DISABLED/);
-      } else await options.onReply('help', 'admin:1');
-    }
+    assert.deepEqual(aliases, ['current', 'admin:1']);
+    if (phase === 'revoked') {
+      await assert.rejects(options.onReply('help', 'admin:1'), /ENGAGE_DISABLED/);
+    } else await options.onReply('help', 'admin:1');
     checked.push(phase);
     return { sharedState: null };
   } };
@@ -86,17 +81,13 @@ try {
   };
   await controller.run(scope, 'fixture', {}, { background: true, purpose: 'batch', onReply: async () => {} });
   assert.equal(sent, 1);
-  phase = 'warmup';
-  await controller.run(scope, 'fixture', {}, { background: true, purpose: 'warmup', onReply: async () => {} });
-  assert.equal(sent, 1);
   phase = 'revoked';
   await controller.run(scope, 'fixture', {}, { background: true, purpose: 'batch', onReply: async () => {} });
   assert.equal(sent, 1);
-  assert.deepEqual(checked, ['batch', 'warmup', 'revoked']);
+  assert.deepEqual(checked, ['batch', 'revoked']);
   // Generic source IDs, public projection, legacy data readability and stable
   // deduplication are checked using fresh records, never runtime state.
   const { History } = await import('../lib/history.mjs');
-  const { GroupPush } = await import('../lib/group-push.mjs');
   const { ContentCleanup } = await import('../lib/content-cleanup.mjs');
   const history = new History(store);
   const content = await store.remember(scope, { url: 'https://github.com/fixture/article', kind: 'webpage',
@@ -117,13 +108,6 @@ try {
   const revised = await store.remember(scope, { url: legacy.url, kind: 'video', title: 'Saved video', summary: 'Updated public facts' });
   assert.equal(revised.id, legacyId);
   assert.equal((await history.records()).filter(item => item.url === legacy.url).length, 1);
-  let deliveryCount = 0;
-  const target = { openid: 'fixture', allowed: true, push: true, delivered: [legacyId] };
-  const push = new GroupPush({ update: async (_id, change) => { change(target); return target; }, read: async () => target }, {},
-    async () => { deliveryCount++; }, () => '', () => {});
-  assert.equal(await push.deliver('fixture', [revised]), false);
-  assert.equal(await push.deliver('fixture', [content]), true);
-  assert.equal(deliveryCount, 1); assert(target.delivered.includes(content.id));
   const cleanup = new ContentCleanup(store, () => {});
   await store.write(cleanup.path, { enabled: false, nextAt: 123 });
   assert.deepEqual(await cleanup.read(), { enabled: false, nextAt: 123 });

@@ -18,10 +18,7 @@ const privateMessage = (senderId, senderName = '') => ({ kind: 'c2c', senderId, 
 let sent = []; let current = []; let mutation = null; let failTarget = null;
 const adapter = { reset: async () => {}, close: async () => {}, run: async options => {
   const ids = options.replyTargets.map(target => target.id);
-  if (phase === 'warmup') {
-    assert.deepEqual(ids, ['current']); await assert.rejects(options.onReply('no', groupAlias('one')), /REPLY_TARGET_NOT_ALLOWED/);
-    checked.push(phase); return { sharedState: null };
-  }
+
   assert(ids.includes(groupAlias('one'))); assert(ids.includes(groupAlias('two')));
   assert(ids.includes('admin:1')); assert(ids.includes(privateAlias('person')));
   assert(!ids.includes(groupAlias('source'))); // The source is represented only as current.
@@ -59,7 +56,7 @@ try {
   controller = new VideoController({ adapter, store, admins: ['operator'] });
   for (const name of groups) {
     const group = { id: scopeId(`group:${name}`), openid: name, name: `Group ${name}`, allowed: name !== 'denied',
-      listen: true, engage: true, push: !['source', 'disabled'].includes(name), observedAt: new Date().toISOString(), schedule: { warmup: true } };
+      listen: true, engage: true, push: !['source', 'disabled'].includes(name), observedAt: new Date().toISOString() };
     if (name === 'paused') group.taskBlocked = 'ADMIN_STOPPED';
     if (name === 'busy') { group.pushPending = true; group.pushOwner = 'other'; }
     await store.write(controller.groupAccess.path(group.id), group);
@@ -99,7 +96,6 @@ try {
   assert.equal((await controller.groupAccess.read(scopeId('group:two'))).pushPending, false);
   phase = 'broadcast'; failTarget = null; sent = []; current = [];
   assert.equal((await run('batch')).replyRoutedSent, 3);
-  await reset('warmup'); await run('warmup'); assert.equal(sent.length, 0);
   await reset('partial-failure'); failTarget = 'group:two'; await run('batch');
   assert.deepEqual(sent.map(row => row.target), ['group:one']);
   assert.equal((await controller.groupAccess.read(scopeId('group:two'))).taskBlocked, 'SEND_FAILED');
@@ -109,7 +105,7 @@ try {
   await run('batch'); assert.deepEqual(sent.map(row => row.target), ['c2c:person', 'c2c:operator']);
   assert.equal((await controller.replyContacts.get('c2c:person')).blocked, false);
   await reset('media'); await run('batch'); assert.equal(sent.length, 1); assert.equal(sent[0].media, true);
-  assert.deepEqual(checked, ['broadcast', 'unconfirmed', 'broadcast', 'warmup', 'partial-failure', 'target-revoked', 'private-disabled', 'media']);
+  assert.deepEqual(checked, ['broadcast', 'unconfirmed', 'broadcast', 'partial-failure', 'target-revoked', 'private-disabled', 'media']);
 
   // Ordinary private input can be a signal, and known private recipients are
   // removed from routing immediately on blocking/clearing or access revocation.

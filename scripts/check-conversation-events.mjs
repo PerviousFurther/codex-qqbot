@@ -65,6 +65,15 @@ try {
   await assert.rejects(inbox.read(turn), /FIXTURE_LOAD_FAILED/); assert.equal(inbox.status().pendingCount, 1);
   inbox.close();
 
+  // Initial input stays in the inbox while claimed, and a failed turn releases it unread.
+  turn = inbox.begin(options);
+  const claimed = inbox.add('claimed', 'message', async () => ({text:'synthetic'}));
+  inbox.claim(claimed); assert.equal(inbox.status().pendingCount, 0); assert(inbox.pending.has('claimed'));
+  await inbox.finish(turn); inbox.release(claimed);
+  turn = inbox.begin(options); assert.equal(inbox.status().pendingCount, 1);
+  await inbox.read(turn); await inbox.finish(turn);
+  assert(claimed.supplied); assert(!inbox.pending.size);
+
   // Waiting is event-driven, does not consume bodies, and ignores media notices.
   turn = inbox.begin(options);
   const waiting = inbox.wait(turn, 1000);
@@ -291,6 +300,30 @@ try {
   assert.equal(runs[3].signal.aborted, true); assert.equal(runs[4].signal.aborted, false);
   controls[4].resolve(); await otherRun;
 
+  // Failure before initial input acceptance retains the request. A later model read
+  // removes it permanently, even if that later turn subsequently fails.
+  {
+    const c = new VideoController({store:new Store(join(root,'unread-private')),admins:['reader'],
+      adapter:{reset:async()=>{},close:async()=>{},run:async()=>{throw new Error('FIXTURE_BEFORE_ACCEPTANCE');}}});
+    c.reportTaskFailure = async () => {};
+    const scope = 'c2c:reader'; const inbox = c.lane(scope).events;
+    const enqueue = id => c.requests.enqueue({who:{scope,private:true,admin:true},
+      message:{kind:'c2c',senderId:'reader',messageId:id,content:id,images:[],requestId:id},
+      text:id,reply:async()=>{},ignored:()=>{}});
+    try {
+      await enqueue('unread'); assert.equal(inbox.status().pendingCount,1);
+      assert(!(await c.store.conversation(scope)).seen.includes('unread'));
+      c.adapter.run = async options => {
+        await options.onInputAccepted();
+        const result = await options.onEvents();
+        assert.equal(result.events[0].data.messageId,'unread');
+        throw new Error('FIXTURE_AFTER_READ');
+      };
+      await enqueue('next'); assert.equal(inbox.status().pendingCount,0);
+      assert((await c.store.conversation(scope)).seen.includes('unread'));
+    } finally { await c.close(); }
+  }
+
   // Group event readiness counts only new messages, with the configured OR
   // conditions and recent-context bounds. Receipt is independent of completion.
   const gs = 'group:fixture'; const gid = scopeId(gs); const gl = controller.lane(gs);
@@ -310,9 +343,13 @@ try {
   const gt = gl.events.begin(options); gt.inputAccepted = true;
   await controller.groupRuntime.notifyEvents(gs); assert.equal(gl.events.status().pendingCount, 0);
   await append('fresh-one'); await controller.groupRuntime.notifyEvents(gs);
-  assert.equal(gl.events.status().pendingCount, 0); assert(gl.messageTimer);
+  assert.equal(gl.events.status().pendingCount, 1); assert(!gl.messageTimer);
+  assert.equal((await controller.groupContext.batchStatus(gs)).pendingCount, 1); // Notification alone consumes nothing.
+  await Promise.resolve(); const wakesBeforeMoreInput = wakes;
   for (let i = 2; i <= 5; i++) await append(`fresh-${i}`);
-  await controller.groupRuntime.notifyEvents(gs); assert.equal(gl.events.status().pendingCount, 1);
+  await controller.groupRuntime.notifyEvents(gs); await Promise.resolve();
+  assert(wakes > wakesBeforeMoreInput); // New input refreshes the notice even before the prior batch is read.
+  assert.equal(gl.events.status().pendingCount, 1);
   const batch = await gl.events.read(gt);
   assert.equal(batch.events[0].data.messages.length, 5);
   assert(batch.events[0].data.messages.every(row => !('text' in row) && row.message.components.some(c => c.type === 'text' && c.text.startsWith('fresh'))));
@@ -378,7 +415,7 @@ try {
   assert.equal((await controller.groupContext.batchStatus(gs)).pendingCount, 0);
   // Already collected input is also immediately available when waiting begins.
   await append('already-pending'); await controller.groupRuntime.notifyEvents(gs);
-  assert.equal(gl.events.status().pendingCount, 0);
+  assert.equal(gl.events.status().pendingCount, 1);
   assert.equal((await groupRun.onEvents(1)).events[0].data.messages[0].messageId, 'already-pending');
   await groupRun.onReply('explicit group answer', 'current');
   // Collection-only settings revoke waiting even for a turn admitted earlier.

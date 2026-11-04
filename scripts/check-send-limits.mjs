@@ -25,7 +25,7 @@ import { resolveReplyInteraction } from '../lib/reply-interaction.mjs';
 
 // Boundary decisions must agree across waiting replies and background file jobs.
 // Lifecycle-specific cancellation/stop differences are intentional and explicit.
-for (const path of ['reply', 'file', 'foreground', 'group_reply', 'group_push', 'routed_reply', 'routed_file']) {
+for (const path of ['reply', 'file', 'foreground', 'group_reply', 'routed_reply', 'routed_file']) {
   for (const [error, kind, endTurn] of [
     [new Error('QQ_RATE_LIMITED'), 'rate_limited', false],
     [Object.assign(new Error('SDK_REJECTED'), { httpStatus: 429 }), 'rate_limited', false],
@@ -35,7 +35,7 @@ for (const path of ['reply', 'file', 'foreground', 'group_reply', 'group_push', 
     assert.equal(decision.kind, kind); assert.equal(decision.endTurn, endTurn); assert.equal(decision.stopTasks, false);
   }
 }
-for (const path of ['group_reply', 'group_push', 'routed_file']) {
+for (const path of ['group_reply', 'routed_file']) {
   assert.equal(deliveryFailure(new Error('REPLY_TURN_EXPIRED'), { path, reserved: true }).stopTasks, false);
   assert.equal(deliveryFailure(new Error('SDK_FAILED'), { path, reserved: true }).stopTasks, true);
 }
@@ -268,7 +268,7 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   assert(!group.taskBlocked); assert.equal(group.pushPending, false); assert.equal(group.pushOwner, undefined);
   await routing.send(`group:${id}`, 'new routed message');
 
-  const publisher = new GroupPush(controller.groupAccess, controller.groupContext,
+  const publisher = new GroupPush(controller.groupAccess,
     (openid, text, { media, ...options } = {}) => delivery.send(`group:${openid}`, { text, media }, options), error => delivery.diagnostics.format('failed', error),
     (state, details) => events.push({ state, ...details }), error => delivery.diagnostics.errorDetails(error));
   const sender = publisher.replies(id, 'chat', { requestId: 'group', scope, isActive: () => true, stopReason: () => 'STOPPED' });
@@ -357,8 +357,7 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   result.replyCurrentRejected = false;
   await tasks.process(await controller.groupAccess.read(id), { kind: 'batch', reason: 'mention', status: { pendingCount: 1, pendingChars: 1 } });
   assert.equal(bodyFallback, 0); assert.equal(videoFallback, 0);
-  await tasks.process(await controller.groupAccess.read(id), { kind: 'discover', reason: 'video', status: { pendingCount: 0, pendingChars: 0 } });
-  assert.equal(bodyFallback, 0); assert.equal(videoFallback, 1); // Dedicated discovery publication remains.
+
 
   // Interaction-only sends use actual retained speakers, the common controller,
   // reply IPC idempotency, group reservations and the guarded delivery boundary.
@@ -384,7 +383,7 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
       if (rejectInteraction) throw rejectInteraction;
       return { accepted: true };
     } });
-  const interactionPublisher = new GroupPush(controller.groupAccess, controller.groupContext,
+  const interactionPublisher = new GroupPush(controller.groupAccess,
     (openid, text, {interaction,...options}) => interactionDelivery.send(`group:${openid}`, {text,interaction}, {...options,history:true}),
     () => 'failure', () => {}, () => ({}));
   const interactionSender = interactionPublisher.replies(interactionGroup, 'batch', { requestId:'interaction', scope:interactionScope,
@@ -507,7 +506,7 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   const routing = await new ReplyRouting(c).session(scope, 'files', () => true, async owner => {
     const access = groupTaskAccess(group, 'batch', { owner }); if (!access.canReply) throw new Error(access.reason);
   });
-  const replies = new GroupPush(groups, {}, (id, text, options) => delivery.send(`group:${id}`, { text }, options),
+  const replies = new GroupPush(groups, (id, text, options) => delivery.send(`group:${id}`, { text }, options),
     () => 'fixture', () => {}, () => ({})).replies(scopeId(scope), 'chat',
     { requestId: 'files', scope, isActive: () => true, stopReason: () => 'REPLY_TURN_EXPIRED' });
   const fileBridge = await ReplyBridge.open(); const turn_id = randomUUID();

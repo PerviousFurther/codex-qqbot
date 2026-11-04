@@ -54,7 +54,7 @@ try {
     '/preferences', '/preferences topics', '/preferences avoid', '/preferences duration', '/preferences style',
     '/persona', '/persona custom',
     '/models', '/models 2', '/thinking', '/groups', `/group view ${id}`, `/group more ${id}`,
-    `/group schedule ${id}`, ...['chars', 'count', 'wait', 'context', 'messages', 'idle'].map(field => `/group schedule ${id} ${field}`),
+    `/group schedule ${id}`, ...['chars', 'count', 'wait', 'context', 'messages'].map(field => `/group schedule ${id} ${field}`),
     `/group-models ${id}`, `/group-thinking ${id}`, `/group-memory ${id}`,
     '/memory', '/contents', '/stop', '/help', '/status', '/context-sharing'];
   for (const command of pages) {
@@ -164,6 +164,13 @@ try {
   assert.deepEqual(await controller.personaSettings.read(), savedPersona);
   assert.equal(inference, 0);
   await render('/persona reset');
+  assert.equal((await controller.personaSettings.read()).description, '');
+  const personaPage = await controller.personaSettings.handle('/persona');
+  assert(!personaPage.buttons.rows.flat().some(button => /\/persona (cat|senpai|wit|scholar|natural)$/.test(button.command)));
+  const groupPage = await controller.groupSettings.detail(await controller.groupAccess.read(id));
+  assert(!/冷场|内容分享/.test(groupPage.text));
+  assert(groupPage.text.includes('接收跨会话消息'));
+
 
   // Monitoring is opt-in, persisted only for this administrator's private chat.
   assert.equal(beforeAdmin.toolMonitor, false);
