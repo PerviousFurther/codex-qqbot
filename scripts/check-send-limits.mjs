@@ -45,10 +45,84 @@ assert.equal(deliveryFailure(new Error('STATE_FAILED'), { path: 'group_reply', p
 assert.equal(deliveryFailure(new Error('PRIVATE body https://example.invalid/token')).reason, 'QQ_REPLY_FAILED');
 assert.throws(() => deliveryFailure(new Error('FAILED'), { path: 'unknown' }), /DELIVERY_PATH_INVALID/);
 
+// A slow media ACK has no local deadline, but live access loss aborts it.
+for (const cancel of [false, true]) {
+  const originalInterval = globalThis.setInterval;
+  const originalClear = globalThis.clearInterval;
+  let poll, cleared = false, admitted, release, active = true, submissions = 0;
+  const ready = new Promise(resolve => { admitted = resolve; });
+  const response = new Promise(resolve => { release = resolve; });
+  globalThis.setInterval = callback => { poll = callback; return { unref() {} }; };
+  globalThis.clearInterval = () => { cleared = true; };
+  try {
+    const transport = new SnowLumaTransport({account:'123456',url:'http://snowluma:3000/',token:'fixture',
+      fetch: async (_url, init) => {
+        const {action} = JSON.parse(init.body);
+        assert.equal(action, 'send_group_msg'); submissions++;
+        const cancelled = new Promise((_, reject) => init.signal.addEventListener('abort',
+          () => reject(new DOMException('Aborted', 'AbortError')), {once:true}));
+        admitted();
+        return Promise.race([response, cancelled]);
+      }});
+    // Keep the real SDK send/HTTP path; the upload is already acknowledged.
+    transport.client.uploadFileStream = async () => ({file_path:'/synthetic/image'});
+    const sending = transport.send({scope:'group',targetId:'sl~123456~654321'},
+      {media:{type:'image',bytes:Buffer.from('GIF89a')}}, {
+        beforeCommit:async()=>{ if (!active) throw new Error('REPLY_TURN_EXPIRED'); },
+        onDispatch:()=>{},onStage:()=>{},
+      });
+    const outcome = sending.then(value => ({value}), error => ({error}));
+    await ready;
+    if (cancel) active = false;
+    poll(); await new Promise(resolve => setImmediate(resolve));
+    if (!cancel) release(new Response(JSON.stringify({status:'ok',retcode:0,data:{message_id:42}})));
+    const result = await outcome;
+    if (cancel) assert.equal(result.error.message, 'REPLY_TURN_EXPIRED');
+    else assert.equal(result.value.id, '42');
+    assert.equal(submissions, 1); assert(cleared);
+  } finally { globalThis.setInterval = originalInterval; globalThis.clearInterval = originalClear; }
+}
+
 const root = await mkdtemp(join(tmpdir(), 'watch-send-limits-'));
 const store = new Store(root);
 let controller; let bridge;
 try {
+  // Actual IPC and multipart sends survive the old reply deadline, including inline assets.
+  {
+    const sendingBridge = await ReplyBridge.open(); const originalNow = Date.now;
+    try {
+      for (const inline of [false, true]) {
+        const id = randomUUID(); let admit, release;
+        const ready = new Promise(resolve => { admit = resolve; });
+        const gate = new Promise(resolve => { release = resolve; });
+        let delivered = 0;
+        const binding = sendingBridge.bind({id,send:async (_text,_target,media,isActive)=>{
+          if (media) { admit(); await gate; assert(isActive()); delivered++; }
+        }});
+        const args = {turn_id:id,part_id:1,...(inline
+          ? {text:'![fixture](asset://'+'a'.repeat(32)+')'}
+          : {media:{type:'image',asset_id:'a'.repeat(32)}})};
+        const result = callReplyBridge(sendingBridge.path,args);
+        await ready;
+        for (const socket of sendingBridge.sockets) assert.equal(socket.timeout, 0);
+        const now = originalNow(); Date.now = () => now + 600000;
+        release(); assert.equal((await result).ok,true); assert.equal(delivered,1);
+        await binding.close(); Date.now = originalNow;
+      }
+      const id = randomUUID(); let admit, release;
+      const ready = new Promise(resolve => { admit = resolve; });
+      const gate = new Promise(resolve => { release = resolve; });
+      let delivered = 0;
+      const binding = sendingBridge.bind({id,sendFile:async (_name,_target,isActive)=>{
+        admit(); await gate; assert(isActive()); delivered++;
+      }});
+      const job = await callReplyBridge(sendingBridge.path,{action:'send_file',operation:'start',turn_id:id,
+        request_id:randomUUID(),file_name:'fixture.png'});
+      assert.equal(job.status,'pending'); await ready;
+      const now = originalNow(); Date.now = () => now + 600000;
+      release(); await binding.close({drain:true}); assert.equal(delivered,1);
+    } finally { Date.now = originalNow; await sendingBridge.close(); }
+  }
   {
 const calls = []; let chunk; let timeoutAction;
 const transport = new SnowLumaTransport({ account: '123456', url: 'http://snowluma:3000/', token: 'fixture', fetch: async (url, init) => {
@@ -75,15 +149,15 @@ assert.equal(calls[0].params.message[0].data.text,'literal [CQ:at,qq=all]');
 await transport.send({scope:'group',targetId:'sl~123456~654321'},{media:{type:'image',bytes:Buffer.from('GIF89a')}},guards);
 assert.deepEqual(calls.map(x=>x.action),['send_private_msg','upload_file_stream','upload_file_stream','send_group_msg']);
 assert.equal(requests.find(x => x.action === 'send_private_msg').timeoutMs, 30000);
-assert.equal(requests.find(x => x.action === 'send_group_msg').timeoutMs, 120000);
+assert.equal(requests.find(x => x.action === 'send_group_msg').timeoutMs, 0);
 for (const scope of ['group', 'c2c']) {
   await transport.send({scope,targetId:'sl~123456~654321'},
     {file:{name:'fixture.txt',bytes:Buffer.from('synthetic file')}},guards);
   assert.equal(requests.at(-1).action, scope === 'group' ? 'upload_group_file' : 'upload_private_file');
-  assert.equal(requests.at(-1).timeoutMs, 120000);
+  assert.equal(requests.at(-1).timeoutMs, 0);
   await transport.send({scope,targetId:'sl~123456~654321'},
     {media:{type:'image',bytes:Buffer.from('GIF89a')}},guards);
-  assert.equal(requests.at(-1).timeoutMs, 120000);
+  assert.equal(requests.at(-1).timeoutMs, 0);
 }
 assert.equal(transport.client.requestTimeoutMs, 30000);
 
