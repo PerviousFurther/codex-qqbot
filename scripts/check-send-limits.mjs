@@ -62,11 +62,31 @@ const transport = new SnowLumaTransport({ account: '123456', url: 'http://snowlu
  }
  return new Response(JSON.stringify({status:'ok',retcode:0,data,...(action==='upload_file_stream'?{stream:'stream-action'}:{})})+'\n');
 }});
+// Exercise the real SDK request boundary with a stubbed HTTP transport.
+const requests = [];
+const originalRequest = transport.client.request.bind(transport.client);
+transport.client.request = (action, params, options) => {
+  requests.push({ action, timeoutMs: options?.timeoutMs ?? transport.client.requestTimeoutMs });
+  return originalRequest(action, params, options);
+};
 const guards={beforeCommit:async()=>{},onDispatch:()=>{},onStage:()=>{}};
 await transport.send({scope:'c2c',targetId:'sl~123456~654321'},{text:'literal [CQ:at,qq=all]'},guards);
 assert.equal(calls[0].params.message[0].data.text,'literal [CQ:at,qq=all]');
 await transport.send({scope:'group',targetId:'sl~123456~654321'},{media:{type:'image',bytes:Buffer.from('GIF89a')}},guards);
 assert.deepEqual(calls.map(x=>x.action),['send_private_msg','upload_file_stream','upload_file_stream','send_group_msg']);
+assert.equal(requests.find(x => x.action === 'send_private_msg').timeoutMs, 30000);
+assert.equal(requests.find(x => x.action === 'send_group_msg').timeoutMs, 120000);
+for (const scope of ['group', 'c2c']) {
+  await transport.send({scope,targetId:'sl~123456~654321'},
+    {file:{name:'fixture.txt',bytes:Buffer.from('synthetic file')}},guards);
+  assert.equal(requests.at(-1).action, scope === 'group' ? 'upload_group_file' : 'upload_private_file');
+  assert.equal(requests.at(-1).timeoutMs, 120000);
+  await transport.send({scope,targetId:'sl~123456~654321'},
+    {media:{type:'image',bytes:Buffer.from('GIF89a')}},guards);
+  assert.equal(requests.at(-1).timeoutMs, 120000);
+}
+assert.equal(transport.client.requestTimeoutMs, 30000);
+
 await transport.send({scope:'group',targetId:'sl~123456~777777'}, {interaction:{type:'poke',sender:654321}}, guards);
 assert.deepEqual(calls.at(-1), {action:'group_poke',params:{group_id:777777,user_id:654321}});
 await transport.send({scope:'c2c',targetId:'sl~123456~654321'}, {interaction:{type:'poke',sender:654321}}, guards);
