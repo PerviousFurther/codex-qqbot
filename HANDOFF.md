@@ -1,5 +1,13 @@
 # Current handoff
 
+## Complete admitted sends before normal turn closure (2026-11-04)
+
+The operator reported image/file submissions being interrupted when model output ended. Valid final JSON now starts a send-settlement phase before actual turn closure: ReplyBridge seals new submissions, drains the admitted reply/image queue and the independent FileSends queue, and keeps scope guards plus temporary media alive until those sends settle. Idempotent repeats and required media-lifetime checks remain available; new sends, context reads and other turn actions are rejected. No jobs move to another turn or survive process shutdown. Existing per-send/job limits remain.
+
+Only normal model completion drains. Model errors, explicit stops, revocation, transport failure, disconnect and shutdown retain cancellation. A stop during settlement immediately invalidates the sender, while cleanup waits for running operations to settle; no retries or inferred acceptance are added. Context/media resources close after normal sends settle, and onTurnEnd runs afterwards even if cleanup fails. The adapter returns accepted reply/file counters after settlement, so group completion sees actual acceptance. File status/prose still cannot claim delivery before QQ accepts it. The model need not keep generating text or calling tools solely to hold an already submitted upload open.
+
+Twelve affected offline checkpoints passed: send limits, Codex lifecycle, reply parts, routing, conversation events, group behavior, media streams, files, MCP codecs, feedback routing, content codecs and message-detail/images. Synthetic real-IPC fixtures cover final JSON during an unfinished upload, image/file queue settlement before resource cleanup, refusal of new sends, cancellation during settlement, terminal/uncertain failure suppressing later jobs and accepted-send counters. Syntax/import and whitespace checks passed. No live model, QQ send, browser, runtime-data mutation or service restart was performed. The user deploys with `docker compose up -d --build bot --no-deps`; live slow-upload validation remains operator-owned.
+
 ## Slow browser video loading is nonterminal (2026-11-03)
 
 The operator requested more forgiving browser video waits on the low-memory host and continued replies while a player loads. `read_webpage_media.wait_ms` now defaults to 30,000 ms and accepts 0..120,000 ms. Current-frame readiness and explicit seeks use this wait; only this operation receives a larger active budget of max(30,000, wait_ms + 15,000) ms, retaining the separate aggregate approval-wait budget and turn cancellation. Other browser operations keep their existing budgets. Zero permits a quick loading observation; no additional browser process or background decoder is created.

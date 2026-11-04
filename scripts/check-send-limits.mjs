@@ -576,6 +576,65 @@ console.log('Shared delivery decisions: reply/file parity, upload versus submiss
   await rateBinding.close();
 }
 
+// Normal model completion drains admitted image/file sends before media cleanup.
+// Cancelling while draining still invalidates uploads and admits no new work.
+for (const cancel of [false, true]) {
+  let releaseFile, releaseImage, fileStarted, imageStarted, files = 0, images = 0, cleaned = 0;
+  const fileGate = new Promise(resolve => { releaseFile = resolve; });
+  const imageGate = new Promise(resolve => { releaseImage = resolve; });
+  const sawFile = new Promise(resolve => { fileStarted = resolve; });
+  const sawImage = new Promise(resolve => { imageStarted = resolve; });
+  const fixture = new ReplyBridge(), abort = new AbortController();
+  const binding = fixture.bind({ id: `drain-${cancel}`,
+    send: async (_text, _target, media, active) => {
+      assert.equal(media.type, 'image'); imageStarted(); await imageGate;
+      if (!active()) throw new Error('REPLY_TURN_EXPIRED');
+      assert.equal(binding.turn.contextAbort.signal.aborted, false); images++;
+    },
+    sendFile: async (_name, _target, active) => {
+      fileStarted(); await fileGate;
+      if (!active()) throw new Error('REPLY_TURN_EXPIRED');
+      assert.equal(binding.turn.contextAbort.signal.aborted, false); files++;
+    } });
+  binding.turn.watchers.add({ close: async () => { cleaned++; } });
+  const args = { turn_id: binding.turn.id, part_id: 1, media: { type: 'image', asset_id: 'a'.repeat(32) } };
+  const reply = fixture.dispatch(args); reply.catch(() => {});
+  const request_id = randomUUID();
+  await fixture.dispatch({ turn_id: binding.turn.id, action: 'send_file', operation: 'start', request_id, file_name: 'fixture.txt' });
+  await Promise.all([sawFile, sawImage]);
+  let finished = false;
+  const settling = binding.close({ drain: true, signal: abort.signal }).then(() => { finished = true; });
+  await Promise.resolve(); assert.equal(finished, false); assert.equal(cleaned, 0);
+  assert.equal(fixture.active, binding.turn);
+  assert.throws(() => fixture.dispatch({ ...args, part_id: 2 }), /REPLY_TURN_EXPIRED/);
+  assert.throws(() => fixture.dispatch({ turn_id: binding.turn.id, action: 'send_file', operation: 'start',
+    request_id: randomUUID(), file_name: 'fixture.txt' }), /REPLY_TURN_EXPIRED/);
+  assert.deepEqual(fixture.dispatch({ turn_id: binding.turn.id, action: 'media_check' }), { ok: true });
+  if (cancel) abort.abort();
+  releaseFile(); releaseImage();
+  if (cancel) await assert.rejects(reply, /REPLY_TURN_EXPIRED/); else await reply;
+  await settling;
+  assert.equal(files, cancel ? 0 : 1); assert.equal(images, cancel ? 0 : 1);
+  assert.equal(binding.turn.files.jobs.get(request_id).status, cancel ? 'failed' : 'sent');
+  assert.equal(binding.turn.answerSent, cancel ? 0 : 2);
+  assert.equal(cleaned, 1); assert.equal(fixture.active, null);
+}
+
+// A terminal/uncertain file failure during normal drain never starts later jobs.
+{
+  const fixture = new ReplyBridge(); let attempts = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const binding = fixture.bind({ id: 'drain-failed', sendFile: async () => {
+    attempts++; await gate;
+    throw Object.assign(new Error('SDK_TIMEOUT'), { delivery: 'uncertain', transportStage: 'submit' });
+  } });
+  const ids = [randomUUID(), randomUUID()];
+  for (const request_id of ids) fixture.dispatch({ turn_id: binding.turn.id, action: 'send_file', operation: 'start', request_id, file_name: 'fixture.txt' });
+  const settling = binding.close({ drain: true }); release(); await settling;
+  assert.equal(attempts, 1); assert.equal(binding.turn.failed, true); assert.equal(binding.turn.answerSent, 0);
+  assert(ids.every(id => binding.turn.files.jobs.get(id).status === 'failed'));
+}
+
 // Completion-notice errors cannot change actual file acceptance.
 {
   const { FileSends } = await import('../lib/file-sends.mjs');

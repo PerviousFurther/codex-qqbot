@@ -134,6 +134,38 @@ assert.equal(f.rpc.listenerCount('diagnostic'), 0); assert.equal(f.adapter.runni
 const again = f.adapter.run({ scope: 'c2c:fixture', text: 'next' });
 await new Promise(resolve => setImmediate(resolve)); f.complete(); await again;
 
+// Final JSON finishes inference, while admitted sends settle before turn cleanup.
+for (const cancel of [false, true]) {
+  const bridge = await ReplyBridge.open();
+  let release, uploaded, ended = 0, accepted = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { uploaded = resolve; });
+  const abort = new AbortController(); const n = fixture(); n.session.bridge = bridge;
+  const work = n.adapter.run({ scope: 'c2c:drain-fixture', text: 'fixture', signal: abort.signal,
+    onTurnEnd: async () => { ended++; },
+    onSendFile: async (_name, _target, active) => {
+      uploaded(); await gate;
+      if (!active()) throw new Error('REPLY_TURN_EXPIRED');
+      assert.equal(ended, 0); accepted++;
+    } });
+  work.catch(() => {});
+  try {
+    await n.started;
+    await callReplyBridge(bridge.path, { turn_id: bridge.active.id, action: 'send_file', operation: 'start',
+      request_id: randomUUID(), file_name: 'fixture.txt' });
+    await started; n.complete();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ended, 0); assert.equal(n.session.turn.settled, true);
+    assert.equal(bridge.active.finishing, true);
+    if (cancel) abort.abort();
+    release();
+    if (cancel) await assert.rejects(work, /TURN_CANCELLED/);
+    else assert.equal((await work).replyAnswerSent, 1);
+    assert.equal(accepted, cancel ? 0 : 1); assert.equal(ended, 1);
+    assert.equal(bridge.active, null);
+  } finally { release(); await bridge.close(); }
+}
+
 // Actual adapter snapshots only its current thread before inference starts.
 const nativeRoot = await mkdtemp(join(tmpdir(), 'watch-native-adapter-'));
 const nativeBridge = await ReplyBridge.open();
