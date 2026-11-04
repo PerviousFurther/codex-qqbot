@@ -1,5 +1,13 @@
 # Current handoff
 
+## Unbounded research turns (2026-11-04)
+
+The operator requested removing whole-turn duration limits and encouraging sufficient research. Passive read-only inspection of the deployed adapter/startup source confirmed the existing whole-turn timeout default was zero and startup supplied no positive override. Source now removes the unused configurable whole-turn timer and its dedicated failure/recovery/notification branches entirely. It does not disable stop/revocation/disconnect, upstream errors, transport cancellation, RPC or individual tool/media/wait limits. The project MCP per-call budget remains 330 seconds, not a cumulative turn/search budget; official Codex MCP documentation describes tool_timeout_sec as a single-tool timeout (https://developers.openai.com/codex/mcp/).
+
+The existing turnEvidenceInstructions owner now asks the model to follow relevant leads and inspect sources until material questions have enough evidence, without rushing because research takes time or one lookup fails. Other authorized approaches remain possible; no mandatory search count, repeated pointless calls or compulsory lookup for social replies is introduced. Normal evidence/privacy and sending rules remain.
+
+Five offline checkpoints passed: Codex lifecycle, feedback routing, group behavior, conversation events and web access. Synthetic clock/RPC fixtures advance two hours across successive search events in one active turn, verify it remains unsettled until explicit model completion, and retain cancellation/terminal-error checks. Syntax/import and whitespace checks passed. No live model/browser/QQ call or service restart occurred. The operator's preceding build/start log establishes successful recreation for the media-deadline changes, not live sending success. Deploy this guidance/timer cleanup with `docker compose up -d --build bot --no-deps`.
+
 ## Trusted share-card thumbnail CDN (2026-11-04)
 
 The operator explicitly requested trusting the preview host identified in the recent Bilibili card investigation. Added `pic.ugcimg.cn` to the curated base and regenerated the compiled snapshot from the existing pinned offline v2fly checkout. This uses the existing domain/subdomain grant semantics for that host; `ugcimg.cn` and sibling hosts remain outside the grant. Public-address/DNS pinning, credential/port restrictions, redirect validation, image limits and adult denials remain enforced. No runtime approvals, records or permissions were rewritten, and no thumbnail/page was fetched.

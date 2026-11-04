@@ -1,5 +1,6 @@
 // Offline: fake RPC sessions and a local stderr fixture; no Codex/model/QQ calls.
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 import { EventEmitter, once } from 'node:events';
 import { CodexAdapter } from '../lib/codex-adapter.mjs';
 import { RpcProcess } from '../lib/codex-rpc.mjs';
@@ -60,7 +61,7 @@ try {
   else process.env.SNOWLUMA_TOKEN = originalQqToken;
 }
 
-const f = fixture(); assert.equal(f.adapter.turnTimeoutMs, 0);
+const f = fixture();
 const updates = []; const toolUpdates = [];
 const running = f.adapter.run({ scope: 'c2c:fixture', text: 'fixture', onUpdate: event => toolUpdates.push(event),
   onDiagnostic: (stage, details) => updates.push({ stage, ...details }) });
@@ -203,9 +204,23 @@ await terminal.started;
 terminal.notify('error', { willRetry: false, error: { codexErrorInfo: 'unauthorized', message: 'SECRET_TOKEN' } });
 await assert.rejects(failed, error => error.agentCode === 'unauthorized' && !error.message.includes('SECRET'));
 assert.equal(terminal.rpc.closed, true);
-const timed = fixture({ turnTimeoutMs: 20 });
-await assert.rejects(timed.adapter.run({ scope: 'c2c:timed', text: 'fixture' }), /CODEX_TURN_TIMEOUT/);
-assert.equal(timed.rpc.closed, true);
+// One turn may research across multiple lookups without a whole-turn deadline.
+mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+try {
+  const research = fixture(); let settled = false;
+  const work = research.adapter.run({ scope: 'c2c:research', text: 'fixture' })
+    .finally(() => { settled = true; });
+  await research.started;
+  for (const id of ['first-source', 'follow-up-source']) {
+    research.notify('item/started', { item: { type: 'webSearch', id } });
+    mock.timers.tick(3600000);
+    research.notify('item/completed', { item: { type: 'webSearch', id } });
+    await Promise.resolve();
+    assert.equal(settled, false); assert.notEqual(research.rpc.closed, true);
+    assert(research.adapter.runningScopes.has('c2c:research'));
+  }
+  research.complete(); await work; assert(settled);
+} finally { mock.timers.reset(); }
 const cancelled = fixture(); const aborter = new AbortController();
 const cancelledRun = cancelled.adapter.run({ scope: 'c2c:cancelled', text: 'fixture', signal: aborter.signal });
 await cancelled.started; aborter.abort();
@@ -227,4 +242,4 @@ try {
   assert.equal(error.agentCode, 'httpConnectionFailed'); assert.equal(error.message, 'CODEX_UPSTREAM_ERROR');
   assert(!JSON.stringify(error).includes('PRIVATE_SECRET'));
 } finally { await rpc.close(); }
-console.log('Offline Codex lifecycle checks passed: same-scope exclusion, retry/terminal error metadata, optional deadline and bounded stderr classification.');
+console.log('Offline Codex lifecycle checks passed: same-scope exclusion, retry/terminal error metadata, long-running research, cancellation and bounded stderr classification.');
