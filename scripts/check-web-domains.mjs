@@ -31,6 +31,14 @@ for (const host of ['reddit.com', 'www.reddit.com', 'x.com', 'weibo.com', 'xiaoh
 for (const host of ['onlyfans.com', 'fansly.com', 'sis001.com', 'pornhub.com', 'www.xvideos.com']) {
   assert.throws(() => validatePublicURL(`https://${host}/`), /WEB_ADULT_SITE_BLOCKED/);
 }
+// Share-card thumbnails use this curated CDN host, not its entire parent domain.
+assert.equal(validatePublicURL('https://pic.ugcimg.cn/synthetic/cover').hostname, 'pic.ugcimg.cn');
+for (const url of ['https://ugcimg.cn/', 'https://other.ugcimg.cn/', 'https://pic.ugcimg.cn.evil.example/']) {
+  assert.throws(() => validatePublicURL(url), /WEB_DOMAIN_NOT_ALLOWED/);
+}
+for (const url of ['https://user:secret@pic.ugcimg.cn/image', 'https://pic.ugcimg.cn:8443/image']) {
+  assert.throws(() => validatePublicURL(url));
+}
 for (const domain of base) assert(WEB_ALLOWED_DOMAINS.includes(domain));
 assert.throws(() => validatePublicURL('https://1gaoap.com/'), /WEB_ADULT_SITE_BLOCKED/);
 assert.throws(() => validatePublicURL('https://anime-rule34-world.b-cdn.net/'), /WEB_ADULT_SITE_BLOCKED/);

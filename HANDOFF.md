@@ -1,5 +1,11 @@
 # Current handoff
 
+## Trusted share-card thumbnail CDN (2026-11-04)
+
+The operator explicitly requested trusting the preview host identified in the recent Bilibili card investigation. Added `pic.ugcimg.cn` to the curated base and regenerated the compiled snapshot from the existing pinned offline v2fly checkout. This uses the existing domain/subdomain grant semantics for that host; `ugcimg.cn` and sibling hosts remain outside the grant. Public-address/DNS pinning, credential/port restrictions, redirect validation, image limits and adult denials remain enforced. No runtime approvals, records or permissions were rewritten, and no thumbnail/page was fetched.
+
+Offline domain compilation/reproducibility, domain policy, webpage access and administrator approval checks passed. Fixtures cover the actual CDN host, rejection of its parent/siblings/lookalikes and credential/nonstandard-port URLs. Deploy with `docker compose up -d --build bot --no-deps`; the built-in grant then needs no separate administrator approval. Deployment and live QQ validation remain operator-owned.
+
 ## Intermittent media submission and shared-post cards (2026-11-04)
 
 The operator authorized inspecting recent records in the named group. Read-only scoped SQLite and bounded diagnostic inspection found repeated QQ_SEND_UNCONFIRMED outcomes at the final submission boundary, with transportCode=TIMEOUT. The deployed ReplyBridge matches the normal-completion settlement fix; these failures are distinct from turn-end cancellation. SnowLumaTransport still used the SDK's 30-second default for media publication. Media/audio/video message submission and private/group file publication now explicitly allow 120 seconds for the single final request. Ordinary text/interactions and upload chunk/finalization requests retain 30 seconds; the file job retains its 180-second guard. This may accommodate late acknowledgements but does not establish why SnowLuma failed to return them. No retry, inferred acceptance, retrospective archival, permission change or automatic group resume is added.
