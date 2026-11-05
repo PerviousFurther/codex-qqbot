@@ -94,7 +94,6 @@ try {
       await task.groupAccess.update(group.id, g => { g.allowed = true; g.listen = true; g.engage = false; g.push = false; });
       assert.deepEqual(await task.scheduledSharing.records(), {});
       await task.scheduledSharing.handle(admin, '/sharing current interval 10');
-      await task.scheduledSharing.handle(admin, '/sharing current topic astronomy');
       await task.scheduledSharing.handle(admin, '/sharing current on');
       await task.scheduledSharing.handle(admin, `/sharing ${group.id} interval 20`);
       await task.scheduledSharing.handle(admin, `/sharing ${group.id} on`);
