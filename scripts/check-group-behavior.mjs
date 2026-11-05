@@ -23,6 +23,7 @@ import { ChatDelivery } from '../lib/chat-delivery.mjs';
 import { ChatResponse } from '../lib/chat-response.mjs';
 import { DeliveryDiagnostics } from '../lib/delivery-errors.mjs';
 import { VideoController } from '../lib/controller.mjs';
+import { ScheduledSharing, sharingWindow, validSharingWindow } from '../lib/scheduled-sharing.mjs';
 import { agentInput } from '../lib/agent-input.mjs';
 
 const originalAdminIds = process.env.WATCH_ADMIN_IDS;
@@ -40,10 +41,18 @@ try {
   {
     // Scheduled private/group turns use the real controller, routing and delivery owners.
     const fixtureStore = new Store(join(root, 'scheduled-sharing'));
-    let now = Date.now(), calls = 0, phase = 'send', accepted = [], notices = [];
+    let now = Date.parse('2026-11-05T10:00:00+08:00'), calls = 0, ordinaryCalls = 0, phase = 'send', accepted = [], notices = [];
+    const timers = new Set();
+    const clock = { setTimeout: (callback, delay) => { const timer = { callback, at: now + delay }; timers.add(timer); return timer; },
+      clearTimeout: timer => timers.delete(timer) };
+    let signalStarted; const started = () => new Promise(resolve => { signalStarted = resolve; });
     let task;
     const adapter = { reset: async () => {}, close: async () => {}, compact: async () => false,
       run: async options => {
+        if (options.replyMode !== 'scheduled') {
+          ordinaryCalls++; await options.onInputAccepted(); now += 120000;
+          return { sharedState: null };
+        }
         calls++;
         assert.equal(options.replyMode, 'scheduled'); assert.equal(options.allowProjectFiles, false);
         assert.equal(options.onChatContext, undefined); assert.equal(options.onWebDomainRequest, undefined);
@@ -55,7 +64,11 @@ try {
           assert.equal(options.signal.aborted, false); // Discovery-only switch is independent.
         }
         await options.onInputAccepted();
-        if (phase === 'intake') {
+        if (phase === 'quiet-boundary') {
+          signalStarted();
+          await new Promise(resolve => options.signal.addEventListener('abort', resolve, { once: true }));
+          await assert.rejects(options.onReply('must not send during quiet hours'), /REPLY_TURN_EXPIRED/);
+        } else if (phase === 'intake') {
           await task.groupRuntime.observe({ kind: 'group', groupOpenid: 'scheduled', senderId: 'participant',
             messageId: 'scheduled-live-input', content: 'a new discussion message' });
           const events = await options.onEvents();
@@ -69,10 +82,12 @@ try {
         } else if (phase !== 'silent') {
           await options.onReply('A public recommendation https://example.org/article');
         }
+        if (phase === 'long') now += 300000;
         return { sharedState: null, replyAnswerSent: phase === 'send' ? 1 : 0 };
       } };
     task = new VideoController({ store: fixtureStore, admins: ['operator'], adapter });
-    task.scheduledSharing.now = () => now;
+    task.scheduledSharing = new ScheduledSharing(task, () => now, clock);
+    task.groupScheduler.close(); // This fixture drives group batches explicitly, never via real timers.
     task.notifyAdmins = async report => notices.push(report.reason);
     const delivery = new ChatDelivery({ diagnostics: new DeliveryDiagnostics(),
       assertCanContinue: () => {}, historyEpoch: scope => task.lane(scope).epoch,
@@ -89,102 +104,169 @@ try {
     task.sendRoutedReply = (scope, text, isActive, beforeSend, media, beforeCommit, file) =>
       delivery.send(scope, { text, media, file }, { isActive, beforeSend, beforeCommit, history: true });
     try {
-      const admin = 'c2c:operator'; const groupScope = 'group:scheduled';
+      const admin = 'c2c:operator', groupScope = 'group:scheduled';
+      const scheduler = () => task.scheduledSharing;
+      const timerFor = scope => scheduler().entries.get(scope)?.timer;
+      const fire = async scope => {
+        const timer = timerFor(scope); assert(timer, `missing timer for ${scope}`);
+        now = Math.max(now, timer.at); timers.delete(timer); await timer.callback();
+      };
       const group = await task.groupAccess.observe('scheduled');
       await task.groupAccess.update(group.id, g => { g.allowed = true; g.listen = true; g.engage = false; g.push = false; });
-      assert.deepEqual(await task.scheduledSharing.records(), {});
-      await task.scheduledSharing.handle(admin, '/sharing current interval 10');
-      await task.scheduledSharing.handle(admin, '/sharing current on');
-      await task.scheduledSharing.handle(admin, `/sharing ${group.id} interval 20`);
-      await task.scheduledSharing.handle(admin, `/sharing ${group.id} on`);
-      let rows = await task.scheduledSharing.records();
-      assert.equal(rows[scopeId(admin)].minutes, 10); assert.equal(rows[group.id].minutes, 20);
-      await task.scheduledSharing.handle(admin, '/sharing current interval 0');
-      assert.equal((await task.scheduledSharing.records())[scopeId(admin)].minutes, 10);
-      await task.scheduledSharing.tick(); assert.equal(calls, 0);
-      now += 600000;
-      task.transportReady = false; await task.scheduledSharing.tick(); assert.equal(calls, 0);
-      task.transportReady = true; task.lane(admin).maintenance = true;
-      await task.scheduledSharing.tick(); assert.equal(calls, 0);
-      task.lane(admin).maintenance = false; task.lane(admin).pending++;
-      await task.scheduledSharing.tick(); assert.equal(calls, 0); task.lane(admin).pending--;
-      await Promise.all([task.scheduledSharing.tick(), task.scheduledSharing.tick()]);
+      assert.deepEqual(await scheduler().records(), {});
+      await scheduler().start();
+      await scheduler().handle(admin, '/sharing current interval 10');
+      await scheduler().handle(admin, '/sharing current window all');
+      await scheduler().handle(admin, '/sharing current on');
+      await scheduler().handle(admin, `/sharing ${group.id} interval 20`);
+      await scheduler().handle(admin, `/sharing ${group.id} window all`);
+      await scheduler().handle(admin, `/sharing ${group.id} on`);
+      assert.equal(timers.size, 2);
+      await scheduler().handle(admin, '/sharing current interval 0');
+      assert.equal((await scheduler().records())[scopeId(admin)].minutes, 10);
+      const duplicate = timerFor(admin); now = duplicate.at; timers.delete(duplicate);
+      await Promise.all([duplicate.callback(), duplicate.callback()]);
       assert.equal(calls, 1); assert.equal(accepted.length, 1);
+      assert.equal(timerFor(admin).at, now + 600000);
       assert.equal((await task.messageRecords.contextPage(admin)).items.length, 1);
-      now += 600000;
-      await task.scheduledSharing.tick(); assert.equal(calls, 3); assert.equal(accepted.length, 3);
-      assert.equal((await task.messageRecords.contextPage(groupScope)).items.length, 1);
-      assert.equal((await task.groupAccess.read(group.id)).pushPending, false);
-      // A restart reads the same claim; missed intervals coalesce into one attempt.
-      const { ScheduledSharing } = await import('../lib/scheduled-sharing.mjs');
-      task.scheduledSharing = new ScheduledSharing(task, () => now);
-      await task.scheduledSharing.tick(); assert.equal(calls, 3);
-      now += 86400000; phase = 'silent'; await task.scheduledSharing.tick();
-      assert.equal(calls, 5); assert.equal(accepted.length, 3);
-      await task.scheduledSharing.tick(); assert.equal(calls, 5);
-      await task.scheduledSharing.handle(admin, '/sharing current off');
-      now += 1200000; phase = 'revoke'; await task.scheduledSharing.tick();
-      assert.equal(accepted.length, 3); assert.equal((await task.scheduledSharing.records())[group.id].enabled, false);
-      // Stops are durable and schedule edits cannot silently restore them.
+      // Actual queue admission cancels one chat's timer; other foreground work never blocks this group.
+      const stale = timerFor(admin); let releaseWork, signalWork;
+      const workStarted = new Promise(resolve => { signalWork = resolve; });
+      const work = task.changeConversation(admin, async () => { signalWork(); await new Promise(resolve => { releaseWork = resolve; }); });
+      await workStarted;
+      assert.equal(timerFor(admin), null); assert(task.foregroundPending());
+      await stale.callback(); assert.equal(calls, 1);
+      await fire(groupScope); assert.equal(calls, 2); assert.equal(accepted.length, 2);
+      const groupDue = timerFor(groupScope).at;
+      const queued = task.requests.queue(admin, async () => { now += 120000; assert.equal(timerFor(admin), null); });
+      now += 300000; releaseWork(); await Promise.all([work, queued]);
+      assert.equal(timerFor(admin).at, now + 600000);
+      assert.equal(timerFor(groupScope).at, groupDue);
+      assert.equal(task.lane(admin).queuedTasks, 0);
+      await assert.rejects(task.requests.queue(admin, async () => { now += 1000; throw new Error('FIXTURE_QUEUE_FAILURE'); }), /FIXTURE_QUEUE_FAILURE/);
+      assert.equal(timerFor(admin).at, now + 600000);
+      await task.requests.queue(admin, async () => {}); // A rejection does not poison the common queue.
+      await task.changeConversation(admin, async () => { now += 2000; });
+      assert.equal(task.lane(admin).pending, 0); assert.equal(timerFor(admin).at, now + 600000);
+      await assert.rejects(task.changeConversation(admin, async () => { throw new Error('FIXTURE_CHANGE_FAILED'); }), /FIXTURE_CHANGE_FAILED/);
+      assert.equal(task.lane(admin).pending, 0); assert.equal(timerFor(admin).at, now + 600000);
+      await task.requests.enqueue({ who: { private: true, admin: true, scope: admin },
+        message: { kind: 'c2c', senderId: 'operator', messageId: 'normal-private-request', content: 'hello' },
+        text: 'hello', reply: async () => {}, ignored: () => assert.fail('ordinary private request was ignored') });
+      assert.equal(ordinaryCalls, 1); assert.equal(timerFor(admin).at, now + 600000);
+      await task.groupRuntime.observe({ kind: 'group', groupOpenid: 'scheduled', senderId: 'participant',
+        messageId: 'normal-group-request', content: 'a normal collected message' });
+      const normalBatch = await task.groupContext.batchStatus(groupScope);
+      await task.requests.process(await task.groupAccess.read(group.id), { kind: 'batch', reason: 'wait', status: normalBatch });
+      assert.equal(ordinaryCalls, 2); assert.equal(timerFor(groupScope).at, now + 1200000);
+      now += 1000; await task.conversationMaintenance.refresh(admin, null, false);
+      assert.equal(timerFor(admin).at, now + 600000);
+      await scheduler().handle(admin, '/sharing current off');
+      assert.equal(timerFor(admin), null);
+      phase = 'long'; await fire(groupScope);
+      assert.equal(timerFor(groupScope).at, now + 1200000); // Completion, never the start time.
+      const beforeSilence = accepted.length;
+      phase = 'silent'; await fire(groupScope); assert.equal(accepted.length, beforeSilence);
+      assert.equal(timerFor(groupScope).at, now + 1200000);
+      // Disconnect/restart arm fresh cooldowns; there is no overdue claim or catch-up work.
+      task.transportReady = false; scheduler().suspend(); assert.equal(timers.size, 0);
+      now += 86400000; task.transportReady = true; await scheduler().resume();
+      assert.equal(timerFor(groupScope).at, now + 1200000);
+      scheduler().close(); task.scheduledSharing = new ScheduledSharing(task, () => now, clock);
+      now += 86400000; await scheduler().start();
+      assert.equal(timerFor(groupScope).at, now + 1200000);
+      phase = 'revoke'; await fire(groupScope);
+      assert.equal((await scheduler().records())[group.id].enabled, false); assert.equal(timerFor(groupScope), null);
+      // Saved stops remain authoritative after a schedule is explicitly enabled.
       await task.stopConversation(groupScope);
-      await task.scheduledSharing.handle(admin, `/sharing ${group.id} on`);
-      now += 1200000; const stoppedCalls = calls; await task.scheduledSharing.tick(); assert.equal(calls, stoppedCalls);
+      await scheduler().handle(admin, `/sharing ${group.id} on`);
+      const stoppedCalls = calls; await fire(groupScope); assert.equal(calls, stoppedCalls);
       assert.equal((await task.groupAccess.read(group.id)).taskBlocked, 'ADMIN_STOPPED');
       await task.groupAccess.update(group.id, g => { g.taskBlocked = null; });
-      phase = 'uncertain'; const epoch = task.lane(groupScope).epoch;
-      await task.scheduledSharing.tick(); assert.equal(task.lane(groupScope).epoch, epoch);
-      assert.equal((await task.scheduledSharing.records())[group.id].enabled, true);
+      phase = 'uncertain'; const epoch = task.lane(groupScope).epoch; const beforeFailures = accepted.length;
+      await fire(groupScope); assert.equal(task.lane(groupScope).epoch, epoch);
+      assert.equal((await scheduler().records())[group.id].enabled, true);
       assert.equal((await task.groupAccess.read(group.id)).taskBlocked, null);
       assert.equal((await task.groupAccess.read(group.id)).pushPending, false);
       assert(notices.includes('QQ_SEND_UNCONFIRMED'));
-      now += 1200000; phase = 'limited'; await task.scheduledSharing.tick();
+      phase = 'limited'; await fire(groupScope);
       assert.equal((await task.groupAccess.read(group.id)).taskBlocked, null);
       assert.equal((await task.groupAccess.read(group.id)).pushPending, false);
-      now += 1200000; phase = 'failed'; await task.scheduledSharing.tick();
-      await task.lane(groupScope).tail;
-      await task.groupAccess.tail;
-      await task.scheduledSharing.queue.idle;
+      phase = 'failed'; await fire(groupScope);
+      await task.groupAccess.tail; await scheduler().queue.idle;
       assert.equal((await task.groupAccess.read(group.id)).taskBlocked, 'SEND_FAILED');
-      assert.equal((await task.scheduledSharing.records())[group.id].enabled, false);
-      assert.equal(accepted.length, 3);
-      assert.equal((await task.messageRecords.contextPage(groupScope)).items.length, 1);
-      assert(notices.includes('QQ_PUSH_FAILED')); // Owner reporting does not depend on model tool events.
+      assert.equal((await scheduler().records())[group.id].enabled, false);
+      assert.equal(accepted.length, beforeFailures); assert(notices.includes('QQ_PUSH_FAILED'));
       await task.replyContacts.observe({ kind: 'c2c', senderId: 'contact', messageId: 'contact-message' });
       const contactScope = 'c2c:contact', contactId = scopeId(contactScope);
-      await task.scheduledSharing.handle(admin, `/sharing ${contactId} on`);
-      now += 3600000; phase = 'send'; await task.scheduledSharing.tick();
-      assert.equal(accepted.length, 4);
+      await scheduler().handle(admin, `/sharing ${contactId} window all`);
+      await scheduler().handle(admin, `/sharing ${contactId} on`);
+      phase = 'send'; await fire(contactScope);
+      assert.equal(accepted.length, beforeFailures + 1);
       await fixtureStore.write(task.chatAccess.path, { publicPrivateChat: false });
-      now += 3600000; const beforePrivateDenial = calls;
-      await task.scheduledSharing.tick(); assert.equal(calls, beforePrivateDenial);
+      const beforePrivateDenial = calls; await fire(contactScope); assert.equal(calls, beforePrivateDenial);
       await fixtureStore.write(task.chatAccess.path, { publicPrivateChat: true });
-      await task.replyContacts.block(contactScope);
-      await task.scheduledSharing.tick(); assert.equal(calls, beforePrivateDenial);
-      await task.stopConversation(contactScope);
-      assert.equal((await task.scheduledSharing.records())[contactId].enabled, false);
-      // Revocation after a simulated upload/reservation releases ownership without stopping tasks.
+      await task.replyContacts.block(contactScope); await fire(contactScope); assert.equal(calls, beforePrivateDenial);
+      await task.stopConversation(contactScope); assert.equal(timerFor(contactScope), null);
+      // Scope/revision checks also apply after upload/reservation, independently of timer cancellation.
       await task.groupAccess.update(group.id, g => { g.taskBlocked = null; g.pushError = null; });
-      await task.scheduledSharing.handle(admin, `/sharing ${group.id} on`);
-      rows = await task.scheduledSharing.records();
-      const revision = rows[group.id].revision;
+      await scheduler().handle(admin, `/sharing ${group.id} on`);
+      const revision = (await scheduler().records())[group.id].revision;
       const currentOnly = await task.replyRouting.session(groupScope, 'upload-check', () => true,
-        owner => task.scheduledSharing.check(groupScope, revision, () => true, owner), { currentOnly: true, kind: 'scheduled' });
+        owner => scheduler().check(groupScope, revision, () => true, owner), { currentOnly: true, kind: 'scheduled' });
       await assert.rejects(currentOnly.send('admin:1', 'forbidden'), /REPLY_TARGET_NOT_ALLOWED/);
+      const normalSend = task.sendRoutedReply;
       task.sendRoutedReply = async (_scope, _text, _active, beforeSend, _media, beforeCommit) => {
-        await beforeSend();
-        await task.scheduledSharing.handle(admin, `/sharing ${group.id} off`);
-        await beforeCommit();
+        await beforeSend(); await scheduler().handle(admin, `/sharing ${group.id} off`); await beforeCommit();
         assert.fail('revoked scheduled send reached submission');
       };
       await assert.rejects(currentOnly.send('current', 'cancelled before submission'), /REPLY_TURN_EXPIRED/);
+      task.sendRoutedReply = normalSend;
       const revoked = await task.groupAccess.read(group.id);
       assert.equal(revoked.pushPending, false); assert.equal(revoked.taskBlocked, null); assert.equal(revoked.pushError, null);
-      await task.scheduledSharing.handle(admin, `/sharing ${group.id} on`);
-      const enabled = (await task.scheduledSharing.records())[group.id];
+      await scheduler().handle(admin, `/sharing ${group.id} on`);
+      const enabled = (await scheduler().records())[group.id];
       await task.groupAccess.update(group.id, g => { g.listen = false; });
-      await assert.rejects(task.scheduledSharing.check(groupScope, enabled.revision), /COLLECTION_DISABLED/);
+      await assert.rejects(scheduler().check(groupScope, enabled.revision), /COLLECTION_DISABLED/);
       await task.groupAccess.update(group.id, g => { g.listen = true; g.engage = true; });
-      now += 1200000; phase = 'intake'; await task.scheduledSharing.tick();
+      phase = 'intake'; await fire(groupScope);
+      await task.groupAccess.update(group.id, g => { g.engage = false; });
+      // Half-open Beijing windows, cross-midnight ranges, and invalid settings preserving the old value.
+      const at = text => Date.parse(`2026-11-05T${text}+08:00`), day = 86400000;
+      assert.equal(sharingWindow(at('23:00:00'), '08:00-23:00').nextAt, at('08:00:00') + day);
+      assert.equal(sharingWindow(at('07:59:59'), '08:00-23:00').nextAt, at('08:00:00'));
+      assert.equal(sharingWindow(at('08:00:00'), '08:00-23:00').nextAt, at('08:00:00'));
+      assert.equal(sharingWindow(at('22:00:00'), '22:00-06:00').endAt, at('06:00:00') + day);
+      assert.equal(sharingWindow(at('03:00:00'), '22:00-06:00').endAt, at('06:00:00'));
+      assert.equal(sharingWindow(at('06:00:00'), '22:00-06:00').nextAt, at('22:00:00'));
+      assert(!validSharingWindow('08:00-08:00')); assert(!validSharingWindow('25:00-06:00'));
+      await scheduler().handle(admin, `/sharing ${group.id} window 25:00-06:00`);
+      assert.equal((await scheduler().records())[group.id].window, 'all');
+      now = at('22:30:00');
+      await scheduler().handle(admin, `/sharing ${group.id} window 08:00-23:00`);
+      phase = 'silent'; await fire(groupScope); assert.equal(timerFor(groupScope).at, at('08:00:00') + day);
+      // Upload completion cannot publish during quiet hours even if the timer callback is delayed.
+      now = at('22:30:00'); await scheduler().handle(admin, `/sharing ${group.id} window 08:00-23:00`);
+      const quietRevision = (await scheduler().records())[group.id].revision;
+      const quietRouting = await task.replyRouting.session(groupScope, 'quiet-upload', () => true,
+        owner => scheduler().check(groupScope, quietRevision, () => true, owner), { currentOnly: true, kind: 'scheduled' });
+      task.sendRoutedReply = async (_scope, _text, _active, beforeSend, _media, beforeCommit) => {
+        await beforeSend(); now = at('23:00:00'); await beforeCommit();
+        assert.fail('quiet-window upload reached submission');
+      };
+      await assert.rejects(quietRouting.send('current', 'quiet upload'), /REPLY_TURN_EXPIRED/);
+      assert.equal((await task.groupAccess.read(group.id)).pushPending, false);
+      assert.equal((await task.groupAccess.read(group.id)).taskBlocked, null);
+      task.sendRoutedReply = normalSend;
+      now = at('22:30:00'); await scheduler().handle(admin, `/sharing ${group.id} window 08:00-23:00`);
+      phase = 'quiet-boundary'; const modelStarted = started();
+      const beginning = timerFor(groupScope); now = beginning.at; timers.delete(beginning);
+      const active = beginning.callback(); await modelStarted;
+      const closing = timerFor(groupScope); assert.equal(closing.at, at('23:00:00'));
+      now = closing.at; timers.delete(closing); closing.callback(); await active;
+      assert.equal(timerFor(groupScope).at, at('08:00:00') + day);
+      assert.equal(task.lane(groupScope).active, null);
+      assert.equal(timers.size, 1);
     } finally { await task.close(); }
   }
   {
