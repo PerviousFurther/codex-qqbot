@@ -14,7 +14,6 @@ import { VideoController } from '../lib/controller.mjs';
 import { scopeId } from '../lib/policy.mjs';
 import { registerEventTools } from '../lib/tools/events.mjs';
 import { toolPolicy, toolApprovals } from '../lib/tool-policy.mjs';
-import { DatabaseSync } from 'node:sqlite';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
@@ -187,8 +186,8 @@ try {
   await until(() => session.turn?.id);
   assert.equal((await callReplyBridge(bridge.path, { action: 'check_pending_events', turn_id: bridge.active.id })).events[0].kind, 'fixture');
   assert(turnCalls[0].params.input[0].text.includes('Current-turn event channel:'));
-  assert.deepEqual(turnCalls[0].params.outputSchema.required, ['pauseBrowsing', 'sharedState']);
-  assert.deepEqual(Object.keys(turnCalls[0].params.outputSchema.properties), ['pauseBrowsing', 'sharedState']);
+  assert.deepEqual(turnCalls[0].params.outputSchema.required, ['sharedState']);
+  assert.deepEqual(Object.keys(turnCalls[0].params.outputSchema.properties), ['sharedState']);
   const toolEvent = (method, item, threadId = 'rpc-thread') => turnRpc.emit('notification', { method, params: { threadId, item } });
   const firstTool = { type: 'mcpToolCall', server: 'video', tool: 'read_webpage_media', id: 'frame-one', arguments: { text: 'PARAMETER_SENTINEL' } };
   const secondTool = { ...firstTool, id: 'frame-two' };
@@ -218,7 +217,7 @@ try {
   completedEarly.finally(() => { settled = true; });
   await until(() => session.turn?.id);
   turnRpc.emit('notification', { method: 'item/completed', params: { threadId: 'rpc-thread',
-    item: { type: 'agentMessage', text: JSON.stringify({ pauseBrowsing: false, sharedState: null }) } } });
+    item: { type: 'agentMessage', text: JSON.stringify({ sharedState: null }) } } });
   turnRpc.emit('notification', { method: 'turn/completed', params: { threadId: 'rpc-thread', turn: { status: 'completed' } } });
   await delay(5); assert.equal(settled, false); receiptGate.resolve(); await completedEarly;
   assert.equal(receiptCommitted, true);
@@ -237,7 +236,7 @@ try {
       if (options.signal.aborted) abort();
       const state = await done.promise; options.signal.removeEventListener('abort', abort);
       if (state === 'aborted') throw new Error('TURN_CANCELLED');
-      return { pauseBrowsing: false, sharedState: null, replyAnswerSent: 0, replyDeliveryFailed: false };
+      return { sharedState: null, replyAnswerSent: 0, replyDeliveryFailed: false };
     },
   };
   controller = new VideoController({ adapter: fake, store, admins: ['fixture'], compactEvery: 100 });
@@ -383,8 +382,7 @@ try {
     deliveredPhase = true; groupSender.sent++;
     assert.equal((await controller.groupContext.batchStatus(gs)).pendingCount, 0);
   } };
-  controller.groupPublisher = { replies: () => groupSender,
-    deliver: async () => { throw new Error('UNEXPECTED_CHAT_COMPENSATION'); } };
+  controller.createGroupReplies = () => groupSender;
   const runIndex = runs.length;
   const groupTask = controller.requests.process(group, { kind: 'batch', reason: 'chars', status: await controller.groupContext.batchStatus(gs) });
   await until(() => controls.length > runIndex);
@@ -475,17 +473,6 @@ try {
   assert.equal(chunkIds.length, 45); assert.equal(new Set(chunkIds).size, 45);
   await gl.events.finish(chunksTurn); gl.active = null; clearTimeout(gl.messageTimer);
 
-  // A valid pre-receipt schema: completed batches and foreground seen IDs seed
-  // the new ledger without swallowing an older, undelivered ordinary message.
-  const legacyScope = 'group:legacy';
-  const legacy = new DatabaseSync(join(root, 'group-context', `${scopeId(legacyScope)}.sqlite`));
-  legacy.exec(`CREATE TABLE messages(revision INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE NOT NULL,openid TEXT NOT NULL,name TEXT NOT NULL,timestamp INTEGER NOT NULL,received INTEGER NOT NULL,text TEXT NOT NULL);
-    CREATE TABLE activity(id INTEGER PRIMARY KEY,processed INTEGER NOT NULL DEFAULT 0,idle_reserved INTEGER NOT NULL DEFAULT 0,last_batch INTEGER NOT NULL DEFAULT 0,last_human INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0);
-    INSERT INTO activity(id,processed) VALUES(1,1);`);
-  for (const id of ['old-completed', 'older-unseen', 'old-mentioned']) legacy.prepare('INSERT INTO messages(id,openid,name,timestamp,received,text) VALUES(?,?,?,?,?,?)').run(id, 'member', 'fixture', Date.now(), Date.now(), id);
-  legacy.close(); await store.saveConversation(legacyScope, { seen: ['old-mentioned'] });
-  const migrated = await controller.groupContext.snapshot(legacyScope, { batch: true });
-  assert.deepEqual(migrated.messages.map(row => row.messageId), ['older-unseen']);
   assert(!replies.some(value => value.text === 'stale'));
   console.log('Offline conversation-event checks passed: notification-only incremental intake, cancellable waits/timeouts, token IPC/disconnect, native steering, foreground queue/isolation, stop/revocation, group batching and cursors.');
 } finally {

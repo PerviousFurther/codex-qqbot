@@ -358,7 +358,7 @@ try {
         assert.equal((await opts.onWebDomainRequest('controller.approval-example.org', undefined, { operation: 'status' })).status, 'pending');
         opts.onDiagnostic('mcp_failed', { tool: 'open_webpage', reason: 'WEB_DOMAIN_NOT_ALLOWED' });
       } else backgroundCapability = false;
-      return { pauseBrowsing: false, sharedState: null };
+      return { sharedState: null };
     },
   } });
   service.notifyAdmins = async report => { await report.beforeSend?.(); modelNotices.push(report); };
@@ -366,7 +366,8 @@ try {
     await service.run('c2c:fixture-admin', 'fixture', await serviceStore.conversation('c2c:fixture-admin'), { onReply: async () => {} });
     assert(foregroundCapability);
     assert.equal(modelNotices.length, 1); assert.equal(modelNotices[0].reason, 'WEB_DOMAIN_APPROVAL');
-    await service.run('c2c:fixture-admin', 'fixture discovery', await serviceStore.conversation('c2c:fixture-admin'), { background: true, purpose: 'discover' });
+    await service.run('c2c:fixture-admin', 'fixture scheduled turn', await serviceStore.conversation('c2c:fixture-admin'),
+      { background: true, purpose: 'scheduled', scheduledCheck: async () => {}, onReply: async () => {} });
     assert.equal(backgroundCapability, false); assert.equal(modelNotices.length, 1);
     assert(!JSON.stringify(service.debug.read('c2c:fixture-admin')).includes('controller.approval-example.org'));
     const groupScope = 'group:fixture-group';
@@ -379,7 +380,7 @@ try {
       group.listen = false;
       await assert.rejects(opts.onWebDomainRequest('revoked-group.approval-example.org'), /COLLECTION_DISABLED/);
       await assert.rejects(opts.onWebDomainRequest('revoked-group.approval-example.org', undefined, { operation: 'status' }), /COLLECTION_DISABLED/);
-      return { pauseBrowsing: false, sharedState: null };
+      return { sharedState: null };
     };
     await service.run(groupScope, 'fixture group', await serviceStore.conversation(groupScope), { background: true, purpose: 'batch', onReply: async () => {} });
     assert.equal(modelNotices.length, 1); assert.equal(group.listen, false);
@@ -411,7 +412,7 @@ try {
           const canceled = assert.rejects(pending, /WEB_APPROVAL_CANCELLED|REPLY_TURN_EXPIRED/);
           await approvalService.stopConversation(approvalScope);
           await canceled;
-          assert(opts.signal.aborted); return { pauseBrowsing: false, sharedState: null };
+          assert(opts.signal.aborted); return { sharedState: null };
         }
         await approvalService.groupRuntime.observe({ kind: 'group', groupOpenid: approvalGroup.openid,
           senderId: 'fixture-member', messageId: 'mention-during-approval', requestId: 'mention',
@@ -428,7 +429,7 @@ try {
         assert.equal((await approvalService.groupContext.batchStatus(approvalScope)).pendingCount, 0);
         assert.equal(opts.signal.aborted, false);
       } finally { await binding.close(); }
-      return { pauseBrowsing: false, sharedState: null };
+      return { sharedState: null };
     },
   } });
   approvalService.groupScheduler.close();

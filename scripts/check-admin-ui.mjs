@@ -37,7 +37,6 @@ try {
     observedAt: new Date().toISOString(), platform: { state: { error: 'PLATFORM_ERROR_SENTINEL' } } };
   await store.write(controller.groupAccess.path(id), group);
   await store.saveConversation(scope, { seen: ['old-message'], model: 'fixture-0', threadId: 'retained-thread' });
-  await controller.adminSettings.update(scope, settings => { settings.autobrowse = true; });
   const beforeGroup = await controller.groupAccess.read(id);
   const beforeAdmin = await controller.adminSettings.read(scope);
   const beforeCheckpoint = await store.conversation(scope);

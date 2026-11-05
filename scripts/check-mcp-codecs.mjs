@@ -80,9 +80,6 @@ assert.equal(JSON.parse(frame.content[1].text).source.kind, 'webpage_media');
 const mediaError = await tools.get('list_webpage_media').action({ turn_id: 'fixture' });
 assert.equal(mediaError.isError, true);
 assert.equal(JSON.parse(mediaError.content[0].text).code, 'WEB_MEDIA_STALE');
-for (const removed of ['discover_videos', 'select_video', 'get_frames', 'get_subtitles', 'remember_video', 'recall_videos']) {
-  assert(!Object.hasOwn(toolPolicy(), removed));
-}
 console.log('MCP codecs: offline endpoint checks passed.');
 
 // Composition registers exactly the approved tools for each lane; construction

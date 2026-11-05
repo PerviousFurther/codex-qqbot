@@ -12,7 +12,7 @@ import { MessageRecords } from '../lib/message-records.mjs';
 import { MessageImages } from '../lib/message-images.mjs';
 import { GroupAccess } from '../lib/group-access.mjs';
 import { ConversationRequests } from '../lib/conversation-requests.mjs';
-import { GroupPush } from '../lib/group-push.mjs';
+import { GroupReplies } from '../lib/group-replies.mjs';
 import { GroupSettings } from '../lib/group-settings.mjs';
 import { groupPolicy, groupDecision } from '../lib/group-policy.mjs';
 import { scopeId } from '../lib/policy.mjs';
@@ -59,10 +59,6 @@ try {
         assert.deepEqual(options.replyTargets.map(row => row.id), ['current']);
         assert.equal(task.lane(options.scope).events.active.canReadMessages,
           options.scope.startsWith('c2c:') || phase === 'intake');
-        if (options.scope.startsWith('c2c:')) {
-          task.configureAutonomous(options.scope, false);
-          assert.equal(options.signal.aborted, false); // Discovery-only switch is independent.
-        }
         await options.onInputAccepted();
         if (phase === 'quiet-boundary') {
           signalStarted();
@@ -527,7 +523,7 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
       assert(!report.file.text.includes(legacy.id));
 
       const beforeUnconfirmedEpoch = c.lane(groupScope).epoch;
-      c.groupPublisher.onState('group_reply_unconfirmed', { scope: groupScope, requestId: 'synthetic-unconfirmed',
+      c.createGroupReplies({}).onState('group_reply_unconfirmed', { scope: groupScope, requestId: 'synthetic-unconfirmed',
         reason: 'QQ_SEND_UNCONFIRMED', kind: 'chat', delivery: 'uncertain', transportStage: 'submit', transportCode: 'TIMEOUT' });
       await Promise.allSettled([...channel.pending]);
       assert(!(await c.groupAccess.read(group.id)).taskBlocked);
@@ -535,7 +531,7 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
       assert.equal(c.debug.read(groupScope).latest.group_reply_unconfirmed.reason, 'QQ_SEND_UNCONFIRMED');
       // Group diagnostics retain sanitized transport uncertainty through the
       // actual channel owner; the existing terminal-stop policy still applies.
-      c.groupPublisher.onState('group_push_failed', { scope: groupScope, requestId: 'synthetic-timeout',
+      c.createGroupReplies({}).onState('group_push_failed', { scope: groupScope, requestId: 'synthetic-timeout',
         reason: 'QQ_PUSH_FAILED', kind: 'chat', delivery: 'uncertain', transportStage: 'submit', transportCode: 'TIMEOUT' });
       await Promise.allSettled([...channel.pending]);
       assert.equal((await c.groupAccess.read(group.id)).taskBlocked, 'SEND_FAILED');
@@ -657,15 +653,15 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
   // only substantive answers use the group sender/reservation path.
   const progressLane = { tail: Promise.resolve(), epoch: 0, pending: 0, active: null, failures: 0 };
   const progressMessages = []; const progressEvents = []; const feedback = [];
-  let progressSender; let progressRuns = 0; let progressDeliveries = 0; let silent = false;
+  let progressSender; let progressRuns = 0; let silent = false;
   const progressGroups = new GroupAccess(store);
-  const progressPush = new GroupPush(progressGroups, async (_openid, text, options) => {
+  const progressReplyOptions = { groups: progressGroups, send: async (_openid, text, options) => {
     await options.beforeSend(); progressMessages.push(text);
-  }, () => 'failed', (state, details) => progressEvents.push({ state, ...details }));
+  }, diagnose: () => 'failed', onState: (state, details) => progressEvents.push({ state, ...details }) };
   const progressTasks = new ConversationRequests({ groupAccess: progressGroups, groupContext: context, store, lane: () => progressLane,
     foregroundPending: () => false, closed: false, debug: { record() {} }, reportTaskFailure: async () => {},
     notifyAdmins: async report => feedback.push(report),
-    groupPublisher: { replies: (...args) => progressSender = progressPush.replies(...args), deliver: async () => { progressDeliveries++; return false; } },
+    createGroupReplies: options => progressSender = new GroupReplies({ ...progressReplyOptions, ...options }),
     run: async (_scope, _text, _checkpoint, options) => {
       progressRuns++;
       options.onUpdate({ kind: 'tool', name: 'get_webpage_subtitles', arguments: 'PARAMETER_SENTINEL' });
@@ -696,7 +692,7 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
   await saveProgressGroup({ toolMonitor: false }); await progressTasks.process(group, progressTrigger);
   assert.equal(feedback.length, beforeDisabled);
   silent = true; await saveProgressGroup({ toolMonitor: true }); await progressTasks.process(group, progressTrigger);
-  assert.equal(progressSender.sent, 0); assert.equal(progressDeliveries, 0);
+  assert.equal(progressSender.sent, 0);
   const beforeCollectionOnly = feedback.length;
   await saveProgressGroup({ toolMonitor: true, engage: false }); await progressTasks.process(group, progressTrigger);
   assert.equal(feedback.length, beforeCollectionOnly);
@@ -804,18 +800,23 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
   assert.equal(resets, resetsAfterChange);
 
   assert.equal((await controller.messageRecords.find('c2c:admin', 'long-private')).components[0].text.length, 20000);
-  // Unsupported detail blobs cannot break retained-original recall or batches.
+  // A missing canonical record remains body-free; the group index never reconstructs it.
   const formatScope = 'group:format-fixture';
   await appendGroup({ groupOpenid: 'format-fixture', senderId: 'fixture', messageId: 'retained-original',
     content: 'retained original text', timestamp: new Date().toISOString() });
-  const formatDb = await context.database(formatScope);
-  formatDb.prepare('INSERT OR REPLACE INTO message_details(message_id,body) VALUES(?,?)')
-    .run('retained-original', JSON.stringify({ text: 'unsupported detail', attachments: [] }));
-  const recalledOriginals = await context.recall(formatScope, {});
-  assert.equal(recalledOriginals.messages[0].text, 'retained original text');
-  assert.equal(recalledOriginals.messages[0].message, null);
-  assert(!JSON.stringify(recalledOriginals).includes('unsupported detail'));
-  assert.equal((await context.snapshot(formatScope, { batch: true })).messages.length, 1);
+  await records.clear(formatScope);
+  const missingOriginal = (await context.recall(formatScope, {})).messages[0].message;
+  assert.equal(missingOriginal.type, 'record_ref'); assert.equal(missingOriginal.messageId, 'retained-original');
+  assert.equal(missingOriginal.status, 'MESSAGE_NOT_RETAINED'); assert(!('components' in missingOriginal));
+  assert(!JSON.stringify(await context.snapshot(formatScope, { batch: true })).includes('retained original text'));
+  await assert.rejects(context.recall(formatScope, { for_compaction: true }), /MESSAGE_NOT_RETAINED/);
+  const scopeDb = await context.database(formatScope);
+  scopeDb.exec('CREATE TABLE retained_archive(body TEXT);');
+  scopeDb.prepare('INSERT INTO retained_archive(body) VALUES(?)').run('private scoped content');
+  await context.clear(formatScope);
+  assert.equal(scopeDb.prepare('SELECT COUNT(*) AS count FROM retained_archive').get().count, 0);
+  assert.equal((await context.batchStatus(formatScope)).pendingCount, 0);
+
 
   console.log('Offline group checks passed: trigger alternatives, time filtering/cursors, settings, notification delivery and thread expiry.');
 } finally {

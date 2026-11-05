@@ -381,9 +381,9 @@ await assert.rejects(owner.search('赞',async()=>{}),/SNOWLUMA_CONNECTION_UNAVAI
   await controller.groupAccess.update(scopeId('group:target'), group => { group.listen = true; });
   assert.equal((await callReplyBridge(bridge.path, { action: 'chat_context', turn_id: randomUUID(), ...request('list') })).code, 'REPLY_TURN_EXPIRED');
   await binding.close();
-  const discovery = bridge.bind({ id: randomUUID() });
-  assert.throws(() => bridge.dispatch({ turn_id: discovery.turn.id, action: 'chat_context', ...request('list') }), /TURN_ACTION_NOT_ALLOWED/);
-  await discovery.close();
+  const withoutContext = bridge.bind({ id: randomUUID() });
+  assert.throws(() => bridge.dispatch({ turn_id: withoutContext.turn.id, action: 'chat_context', ...request('list') }), /TURN_ACTION_NOT_ALLOWED/);
+  await withoutContext.close();
   let fileUrlReads = 0;
   controller.readFileUrl = async (_scope, id, checkAccess) => {
     await checkAccess(); fileUrlReads++; assert.equal(id, 'f'.repeat(32)); return { url: 'https://gzc-download.ftn.qq.com/private' };
@@ -421,7 +421,8 @@ await assert.rejects(owner.search('赞',async()=>{}),/SNOWLUMA_CONNECTION_UNAVAI
   await controller.run(source, 'fixture', {}, { background: true, purpose: 'batch', onReply: async () => {} });
   await controller.groupAccess.update(scopeId(source), row => { row.engage = true; });
   inspectRun = async options => { assert.equal(options.onChatContext, undefined); };
-  await controller.run('c2c:operator', 'fixture', {}, { background: true, purpose: 'discover' });
+  await controller.run('c2c:operator', 'fixture', {}, { background: true, purpose: 'scheduled',
+    scheduledCheck: async () => {}, onReply: async () => {} });
   // Text budgets paginate instead of expanding media/forwarded components.
   for (let i = 0; i < 15; i++) await controller.messageRecords.capture('c2c:person', message('c2c', 'person', 'x'.repeat(1200)), false);
   const bounded = await controller.messageRecords.contextPage('c2c:person', {});
@@ -445,5 +446,5 @@ await assert.rejects(owner.search('赞',async()=>{}),/SNOWLUMA_CONNECTION_UNAVAI
   const restarted = new (controller.adminSettings.constructor)(store);
   assert.deepEqual(await restarted.read('c2c:person'), persisted);
   assert(!JSON.stringify(controller.debug.read(source)).includes('PRIVATE_TEXT_FIXTURE'));
-  console.log('Offline cross-chat context checks passed: opt-in sharing, structured records, accepted reply history/images, source/target revocation, scoped media access, unchanged receipts and discovery exclusion.');
+  console.log('Offline cross-chat context checks passed: opt-in sharing, structured records, accepted reply history/images, source/target revocation, scoped media access, unchanged receipts and scheduled-turn exclusion.');
 } finally { await closeMessages?.(); await bridge?.close(); await controller?.close(); await rm(root, { recursive: true, force: true }); }

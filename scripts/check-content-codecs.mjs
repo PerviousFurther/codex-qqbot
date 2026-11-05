@@ -494,6 +494,8 @@ try {
   await groups.append(groupMessage);
   await assert.rejects(groups.append({ ...groupMessage, structure: undefined }), /MESSAGE_RECORD_FORMAT_UNSUPPORTED/);
   await assert.rejects(groups.append({ ...groupMessage, messageId: 'mismatched' }), /MESSAGE_RECORD_MISMATCH/);
+  await assert.rejects(groups.append({ ...groupMessage, messageId: 'uncaptured',
+    structure: { ...groupMessage.structure, messageId: 'uncaptured' } }), /MESSAGE_NOT_RETAINED/);
   const snapshot = await groups.snapshot(groupScope, { batch: true });
   assert(!JSON.stringify(snapshot).includes('GROUP_INNER_BODY'));
   assert.equal(forward(snapshot.messages[0].message).count, 1);
@@ -599,7 +601,10 @@ try {
   assert.equal(longRecall.messages[0].messageId, 'group-long');
   const longDb = await groups.database('group:long-fixture');
   assert.equal(longDb.prepare('SELECT text FROM messages WHERE id=?').get('group-long').text, fullText);
-  assert.equal(body(JSON.parse(longDb.prepare('SELECT body FROM message_details WHERE message_id=?').get('group-long').body)), fullText);
+  assert.equal(body(await records.find('group:long-fixture', 'group-long')), fullText);
+  for (const { name } of longDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()) {
+    assert(!longDb.prepare(`PRAGMA table_info("${name}")`).all().some(column => column.name === 'body'));
+  }
   assert.equal((await groups.batchStatus('group:long-fixture')).pendingCount, 1); // Reads never consume input.
   assert.equal((await groups.recall('group:long-fixture', { since: new Date(Date.now() + 10000).toISOString(),
     until: new Date(Date.now() + 20000).toISOString() })).messages.length, 0);

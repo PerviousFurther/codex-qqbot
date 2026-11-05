@@ -16,7 +16,7 @@ import { ChatDelivery } from '../lib/chat-delivery.mjs';
 import { DeliveryDiagnostics, deliveryFailure } from '../lib/delivery-errors.mjs';
 import { ChatResponse } from '../lib/chat-response.mjs';
 import { ConversationRequests } from '../lib/conversation-requests.mjs';
-import { GroupPush } from '../lib/group-push.mjs';
+import { GroupReplies } from '../lib/group-replies.mjs';
 import { AdminNotifications } from '../lib/admin-notifications.mjs';
 import { ReplyBridge, callReplyBridge } from '../lib/reply-bridge.mjs';
 import { SerialQueue } from '../lib/serial-queue.mjs';
@@ -268,10 +268,10 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   assert(!group.taskBlocked); assert.equal(group.pushPending, false); assert.equal(group.pushOwner, undefined);
   await routing.send(`group:${id}`, 'new routed message');
 
-  const publisher = new GroupPush(controller.groupAccess,
-    (openid, text, { media, ...options } = {}) => delivery.send(`group:${openid}`, { text, media }, options), error => delivery.diagnostics.format('failed', error),
-    (state, details) => events.push({ state, ...details }), error => delivery.diagnostics.errorDetails(error));
-  const sender = publisher.replies(id, 'chat', { requestId: 'group', scope, isActive: () => true, stopReason: () => 'STOPPED' });
+  const publisher = { groups: controller.groupAccess, send:
+    (openid, text, { media, ...options } = {}) => delivery.send(`group:${openid}`, { text, media }, options), diagnose: error => delivery.diagnostics.format('failed', error),
+    onState: (state, details) => events.push({ state, ...details }), errorDetails: error => delivery.diagnostics.errorDetails(error) };
+  const sender = new GroupReplies({ ...publisher, id, kind: 'chat', requestId: 'group', scope, isActive: () => true, stopReason: () => 'STOPPED' });
   rejectNext = limited(); await assert.rejects(sender.sendPart('limited group reply', () => true), /QQ_RATE_LIMITED/);
   assert.equal(sender.failed, false); assert.equal((await controller.groupAccess.read(id)).pushPending, false);
   await sender.sendPart('new group reply', () => true); assert.equal(sender.sent, 1);
@@ -281,7 +281,7 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   const unconfirmed = () => Object.assign(new Error('SNOWLUMA_TIMEOUT'), {
     delivery: 'uncertain', transportStage: 'submit', transportCode: 'TIMEOUT',
   });
-  const uncertainSender = publisher.replies(id, 'chat', { requestId: 'uncertain', scope, isActive: () => true, stopReason: () => 'STOPPED' });
+  const uncertainSender = new GroupReplies({ ...publisher, id, kind: 'chat', requestId: 'uncertain', scope, isActive: () => true, stopReason: () => 'STOPPED' });
   rejectNext = unconfirmed();
   await assert.rejects(uncertainSender.sendPart('one uncertain submission', () => true), error => error.message === 'QQ_SEND_UNCONFIRMED' && error.delivery === 'uncertain');
   const afterUncertain = calls.length;
@@ -291,7 +291,7 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   assert(!events.some(event => event.state === 'group_push_failed'));
   group = await controller.groupAccess.read(id);
   assert(!group.taskBlocked); assert.equal(group.pushPending, false); assert.equal(group.pushOwner, undefined);
-  const nextSender = publisher.replies(id, 'chat', { requestId: 'next', scope, isActive: () => true, stopReason: () => 'STOPPED' });
+  const nextSender = new GroupReplies({ ...publisher, id, kind: 'chat', requestId: 'next', scope, isActive: () => true, stopReason: () => 'STOPPED' });
   await nextSender.sendPart('new input, fresh turn', () => true);
   assert.equal(nextSender.sent, 1);
   rejectNext = unconfirmed();
@@ -335,7 +335,7 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
     replyAnswerSent: 0, replyDeliveryFailed: false, sharedState: null });
   const result = await controller.run('c2c:operator', 'fixture', {});
   assert.equal(result.replyCurrentRejected, true);
-  let videoFallback = 0; let bodyFallback = 0;
+  let bodyFallback = 0;
   const lane = { tail: Promise.resolve(), epoch: 0, pending: 0, active: null, failures: 0 };
   await controller.groupAccess.update(id, value => { value.toolMonitor = false; });
   const tasks = new ConversationRequests({ groupAccess: controller.groupAccess, groupContext: controller.groupContext, store,
@@ -343,20 +343,19 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
     reportTaskFailure: async () => { throw new Error('RATE_LIMIT_PAUSED_TASK'); },
     run: async () => ({ ...result, startedAt: new Date().toISOString(),
       groupRevision: 0, groupEpoch: (await controller.groupContext.batchStatus(scope)).epoch }),
-    groupPublisher: { replies: () => ({ sent: 0, sendPart: async () => { bodyFallback++; }, close() {} }),
-      deliver: async () => { videoFallback++; } },
+    createGroupReplies: () => ({ sent: 0, sendPart: async () => { bodyFallback++; }, close() {} }),
   });
   await tasks.process(await controller.groupAccess.read(id), { kind: 'batch', reason: 'mention', status: { pendingCount: 1, pendingChars: 1 } });
-  assert.equal(bodyFallback, 0); assert.equal(videoFallback, 0);
+  assert.equal(bodyFallback, 0);
   assert.equal(lane.failures, 0); assert(!(await controller.groupAccess.read(id)).taskBlocked);
-  // Successful silent chat completion never sends a message or saved video.
+  // Silent chat completion never synthesizes a message.
   controller.adapter.run = async () => ({ sharedState: null });
   let silentSends = 0;
   await controller.run('c2c:operator', 'silent fixture', {}, { onReply: async () => { silentSends++; } });
   assert.equal(silentSends, 0);
   result.replyCurrentRejected = false;
   await tasks.process(await controller.groupAccess.read(id), { kind: 'batch', reason: 'mention', status: { pendingCount: 1, pendingChars: 1 } });
-  assert.equal(bodyFallback, 0); assert.equal(videoFallback, 0);
+  assert.equal(bodyFallback, 0);
 
 
   // Interaction-only sends use actual retained speakers, the common controller,
@@ -383,10 +382,10 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
       if (rejectInteraction) throw rejectInteraction;
       return { accepted: true };
     } });
-  const interactionPublisher = new GroupPush(controller.groupAccess,
+  const interactionPublisher = { groups: controller.groupAccess, send:
     (openid, text, {interaction,...options}) => interactionDelivery.send(`group:${openid}`, {text,interaction}, {...options,history:true}),
-    () => 'failure', () => {}, () => ({}));
-  const interactionSender = interactionPublisher.replies(interactionGroup, 'batch', { requestId:'interaction', scope:interactionScope,
+    diagnose: () => 'failure', onState: () => {}, errorDetails: () => ({}) };
+  const interactionSender = new GroupReplies({ ...interactionPublisher, id: interactionGroup, kind: 'batch', requestId:'interaction', scope:interactionScope,
     isActive:()=>true, stopReason:()=> 'STOPPED' });
   const interactionBridge = await ReplyBridge.open(); let interactionBinding;
   try {
@@ -506,9 +505,9 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   const routing = await new ReplyRouting(c).session(scope, 'files', () => true, async owner => {
     const access = groupTaskAccess(group, 'batch', { owner }); if (!access.canReply) throw new Error(access.reason);
   });
-  const replies = new GroupPush(groups, (id, text, options) => delivery.send(`group:${id}`, { text }, options),
-    () => 'fixture', () => {}, () => ({})).replies(scopeId(scope), 'chat',
-    { requestId: 'files', scope, isActive: () => true, stopReason: () => 'REPLY_TURN_EXPIRED' });
+  const replies = new GroupReplies({ groups, send: (id, text, options) => delivery.send(`group:${id}`, { text }, options),
+    diagnose: () => 'fixture', onState: () => {}, id: scopeId(scope), kind: 'chat',
+    requestId: 'files', scope, isActive: () => true, stopReason: () => 'REPLY_TURN_EXPIRED' });
   const fileBridge = await ReplyBridge.open(); const turn_id = randomUUID();
   const binding = fileBridge.bind({ id: turn_id, send: (text, _target, _media, active) => replies.sendPart(text, active),
     sendFile: async (name, target, active) => routing.send(target, '', undefined, active,

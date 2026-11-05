@@ -22,7 +22,7 @@ function fixture(options = {}) {
   adapter.prepare = async () => session; adapter.modelsFor = async () => [];
   const notify = (method, params) => rpc.emit('notification', { method, params: { threadId: session.threadId, ...params } });
   const complete = () => {
-    notify('item/completed', { item: { type: 'agentMessage', text: JSON.stringify({ pauseBrowsing: false, sharedState: null }) } });
+    notify('item/completed', { item: { type: 'agentMessage', text: JSON.stringify({ sharedState: null }) } });
     notify('turn/completed', { turn: { status: 'completed' } });
   };
   return { adapter, rpc, session, started, notify, complete };
