@@ -1,5 +1,11 @@
 # Current handoff
 
+## Administrator model-session limit (2026-11-05)
+
+Administrator home now links to `/settings sessions`, a global positive-integer model-session limit (default 2). `/settings sessions 4` persists in `runtime-settings.json` and applies live through CodexAdapter; startup restores it before automatic work. Valid changes use the existing private conversation mutation queue. Lowering releases idle sessions first, retains active/reserved operations, and trims excess sessions as they settle. New turns use the updated capacity; saturated capacity retains SESSION_LIMIT_REACHED rather than introducing a new resource wait/replay scheduler. Checkpoints, per-chat model choices, schedules, permissions and stops are preserved. Scheduled browsing remains one instance per chat; SnowLuma sending and per-turn Chromium ownership are unchanged.
+
+Six offline checkpoints passed: administrator UI, Codex lifecycle, group behavior, conversation events, feedback routing and MCP codecs. Fixtures cover global persistence/reload, private-administrator command boundaries, malformed values, preserved group stops, concurrent admission after a decrease, idle eviction and pinned-operation protection. Changed-module syntax/import and whitespace checks passed. No model, browser, QQ call, runtime-data mutation or service restart was used. The user deploys only the application with `docker compose up -d --build bot --no-deps`, preserving all volumes and saved switches/stops; validate the settings page and live workload explicitly after deployment.
+
 ## Per-chat scheduled public-content search and sharing (2026-11-05)
 
 `/sharing` exposes each known private chat/group's independent switch (default off), post-processing wait (default 60 minutes) and Beijing daily active window (default 08:00–23:00). `/sharing current interval 60`, `/sharing current window 08:00-23:00` and `/sharing current on` configure the current private chat; other chats use the page's scoped references. `window all` allows all-day operation; ranges can cross midnight. Window start is inclusive and end exclusive. Outside-window hours suppress this feature, cancel any ongoing scheduled turn and reject later submissions, including after upload. Ordinary conversations keep their normal permissions and behavior. Accepted/in-flight messages cannot be recalled.

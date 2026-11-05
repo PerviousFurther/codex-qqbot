@@ -233,6 +233,32 @@ independent.runTurn = async ({ scope }) => { scopes.push(scope); await new Promi
 await Promise.all(['c2c:first', 'group:second'].map(scope => independent.run({ scope })));
 assert.equal(scopes.length, 2); assert.equal(independent.runningScopes.size, 0);
 
+// Live capacity changes preserve admitted work and trim only idle processes.
+const limited = new CodexAdapter(); const releases = new Map();
+limited.runTurn = async ({ scope }) => new Promise(resolve => releases.set(scope, resolve));
+const first = limited.run({ scope: 'c2c:first' }), second = limited.run({ scope: 'group:second' });
+assert.equal(limited.runningScopes.size, 2);
+await limited.setMaxSessions(1);
+await assert.rejects(limited.run({ scope: 'group:third' }), /SESSION_LIMIT_REACHED/);
+releases.get('c2c:first')(); await first;
+await assert.rejects(limited.run({ scope: 'group:third' }), /SESSION_LIMIT_REACHED/);
+releases.get('group:second')(); await second;
+limited.runTurn = async () => {};
+await limited.run({ scope: 'group:third' });
+const pool = new CodexAdapter(); const closedSessions = [];
+for (const [scope, active, lastUsed] of [['busy', true, 3], ['old-idle', false, 1], ['new-idle', false, 2]]) {
+  pool.sessions.set(scope, { turn: active ? {} : null, lastUsed, rpc: { close: async () => closedSessions.push(scope) } });
+}
+await pool.setMaxSessions(1);
+assert.deepEqual(closedSessions, ['old-idle', 'new-idle']); assert(pool.sessions.has('busy'));
+pool.sessions.set('pinned', { rpc: { close: async () => closedSessions.push('pinned') } });
+pool.pins.set('pinned', 1); await pool.setMaxSessions(1);
+assert(pool.sessions.has('pinned')); // Never evict a reserved operation.
+pool.pins.delete('pinned'); await pool.lease('pinned', async () => {});
+assert(!pool.sessions.has('pinned')); assert(pool.sessions.has('busy'));
+assert.throws(() => pool.setMaxSessions(0), /SESSION_LIMIT_INVALID/);
+await pool.setMaxSessions(4); assert.equal(pool.maxSessions, 4); assert(pool.sessions.has('busy'));
+
 assert.equal(agentStderrFailure('ordinary model commentary'), null);
 assert.equal(agentStderrFailure('workspace routing discovery failed: PRIVATE_URL').agentCode, 'httpConnectionFailed');
 const rpc = new RpcProcess({ command: process.execPath, args: ['-e',

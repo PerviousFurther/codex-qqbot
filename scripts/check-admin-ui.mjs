@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../lib/store.mjs';
 import { VideoController } from '../lib/controller.mjs';
+import { AdminSettings } from '../lib/admin-settings.mjs';
 import { scopeId } from '../lib/policy.mjs';
 import { modelMenu } from '../lib/model-menu.mjs';
 import { diagnosticReport } from '../lib/diagnostic-report.mjs';
@@ -26,6 +27,7 @@ try {
   const catalogue = Array.from({ length: 11 }, (_, index) => ({ id: `fixture-${index}`, name: `测试模型 ${index}`,
     isDefault: index === 0, defaultEffort: 'low', efforts: [{ id: 'low' }, { id: 'high' }] }));
   controller = new VideoController({ store, admins: ['operator'], adapter: {
+    maxSessions: 2, setMaxSessions: async value => { controller.adapter.maxSessions = value; },
     models: async () => catalogue, reset: async () => {}, compact: async () => false, close: async () => {},
     run: async () => { inference++; throw new Error('INFERENCE_NOT_ALLOWED'); },
   } });
@@ -57,7 +59,7 @@ try {
     `/group schedule ${id}`, ...['chars', 'count', 'wait', 'context', 'messages'].map(field => `/group schedule ${id} ${field}`),
     `/group-models ${id}`, `/group-thinking ${id}`, `/group-memory ${id}`,
     '/memory', '/contents', '/stop', '/help', '/status', '/context-sharing',
-    '/sharing', '/sharing current', `/sharing ${id}`];
+    '/sharing', '/sharing current', `/sharing ${id}`, '/settings sessions'];
   for (const command of pages) {
     const response = await render(command); menus.set(command, response);
     assert.equal(typeof response.text, 'string', command);
@@ -143,6 +145,17 @@ try {
   assert.deepEqual(await controller.groupAccess.read(id), beforeGroup);
   assert.deepEqual(await controller.adminSettings.read(scope), beforeAdmin);
   assert.deepEqual(await store.conversation(scope), beforeCheckpoint);
+  assert.equal((await controller.adminSettings.runtime()).maxSessions, 2);
+  await render('/settings sessions 4');
+  assert.equal(controller.adapter.maxSessions, 4);
+  assert.equal((await new AdminSettings(store).runtime()).maxSessions, 4);
+  for (const value of ['0', '-1', '1.5', '9007199254740992', '4 extra']) await render(`/settings sessions ${value}`);
+  await render('/settings sessions 8', { scope: 'c2c:ordinary', admin: false, private: true });
+  await render('/settings sessions 8', { scope: groupScope, admin: false, private: false });
+  assert.equal((await controller.adminSettings.runtime()).maxSessions, 4);
+  assert.equal(controller.adapter.maxSessions, 4); assert.equal(inference, 0);
+  assert.deepEqual(await controller.groupAccess.read(id), beforeGroup);
+  await render('/settings sessions 2');
 
   // Long administrator persona commands reach token validation without entering inference.
   assert.equal(personaTokenLimit, 5000);
