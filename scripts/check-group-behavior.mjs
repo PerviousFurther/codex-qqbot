@@ -38,6 +38,157 @@ const scope = 'group:fixture'; const id = scopeId(scope);
 let closeTools; let controller;
 try {
   {
+    // Scheduled private/group turns use the real controller, routing and delivery owners.
+    const fixtureStore = new Store(join(root, 'scheduled-sharing'));
+    let now = Date.now(), calls = 0, phase = 'send', accepted = [], notices = [];
+    let task;
+    const adapter = { reset: async () => {}, close: async () => {}, compact: async () => false,
+      run: async options => {
+        calls++;
+        assert.equal(options.replyMode, 'scheduled'); assert.equal(options.allowProjectFiles, false);
+        assert.equal(options.onChatContext, undefined); assert.equal(options.onWebDomainRequest, undefined);
+        assert.deepEqual(options.replyTargets.map(row => row.id), ['current']);
+        assert.equal(task.lane(options.scope).events.active.canReadMessages,
+          options.scope.startsWith('c2c:') || phase === 'intake');
+        if (options.scope.startsWith('c2c:')) {
+          task.configureAutonomous(options.scope, false);
+          assert.equal(options.signal.aborted, false); // Discovery-only switch is independent.
+        }
+        await options.onInputAccepted();
+        if (phase === 'intake') {
+          await task.groupRuntime.observe({ kind: 'group', groupOpenid: 'scheduled', senderId: 'participant',
+            messageId: 'scheduled-live-input', content: 'a new discussion message' });
+          const events = await options.onEvents();
+          assert.equal(events.events.length, 1);
+          assert.equal(events.events[0].kind, 'group_batch');
+          assert(events.events[0].data.messages.some(row => row.messageId === 'scheduled-live-input'));
+          assert.equal((await task.groupContext.batchStatus(options.scope)).pendingCount, 0);
+        } else if (phase === 'revoke') {
+          await task.scheduledSharing.handle('c2c:operator', `/sharing ${scopeId(options.scope)} off`);
+          await assert.rejects(options.onReply('must not send'), /REPLY_TURN_EXPIRED/);
+        } else if (phase !== 'silent') {
+          await options.onReply('A public recommendation https://example.org/article');
+        }
+        return { sharedState: null, replyAnswerSent: phase === 'send' ? 1 : 0 };
+      } };
+    task = new VideoController({ store: fixtureStore, admins: ['operator'], adapter });
+    task.scheduledSharing.now = () => now;
+    task.notifyAdmins = async report => notices.push(report.reason);
+    const delivery = new ChatDelivery({ diagnostics: new DeliveryDiagnostics(),
+      assertCanContinue: () => {}, historyEpoch: scope => task.lane(scope).epoch,
+      notifyAdmins: report => task.notifyAdmins(report),
+      rememberReply: (scope, content, result) => task.messageRecords.captureReply(scope, content, result),
+      transport: async (target, content, guards) => {
+        await guards.beforeCommit();
+        if (phase === 'uncertain') throw Object.assign(new Error('SNOWLUMA_TIMEOUT'),
+          { delivery: 'uncertain', transportStage: 'submit', transportCode: 'TIMEOUT' });
+        if (phase === 'limited') throw Object.assign(new Error('QQ_RATE_LIMITED'), { httpStatus: 429 });
+        if (phase === 'failed') throw new Error('FIXTURE_SEND_FAILED');
+        guards.onDispatch(); accepted.push({ target, content }); return { id: `accepted-${accepted.length}` };
+      } });
+    task.sendRoutedReply = (scope, text, isActive, beforeSend, media, beforeCommit, file) =>
+      delivery.send(scope, { text, media, file }, { isActive, beforeSend, beforeCommit, history: true });
+    try {
+      const admin = 'c2c:operator'; const groupScope = 'group:scheduled';
+      const group = await task.groupAccess.observe('scheduled');
+      await task.groupAccess.update(group.id, g => { g.allowed = true; g.listen = true; g.engage = false; g.push = false; });
+      assert.deepEqual(await task.scheduledSharing.records(), {});
+      await task.scheduledSharing.handle(admin, '/sharing current interval 10');
+      await task.scheduledSharing.handle(admin, '/sharing current topic astronomy');
+      await task.scheduledSharing.handle(admin, '/sharing current on');
+      await task.scheduledSharing.handle(admin, `/sharing ${group.id} interval 20`);
+      await task.scheduledSharing.handle(admin, `/sharing ${group.id} on`);
+      let rows = await task.scheduledSharing.records();
+      assert.equal(rows[scopeId(admin)].minutes, 10); assert.equal(rows[group.id].minutes, 20);
+      await task.scheduledSharing.handle(admin, '/sharing current interval 0');
+      assert.equal((await task.scheduledSharing.records())[scopeId(admin)].minutes, 10);
+      await task.scheduledSharing.tick(); assert.equal(calls, 0);
+      now += 600000;
+      task.transportReady = false; await task.scheduledSharing.tick(); assert.equal(calls, 0);
+      task.transportReady = true; task.lane(admin).maintenance = true;
+      await task.scheduledSharing.tick(); assert.equal(calls, 0);
+      task.lane(admin).maintenance = false; task.lane(admin).pending++;
+      await task.scheduledSharing.tick(); assert.equal(calls, 0); task.lane(admin).pending--;
+      await Promise.all([task.scheduledSharing.tick(), task.scheduledSharing.tick()]);
+      assert.equal(calls, 1); assert.equal(accepted.length, 1);
+      assert.equal((await task.messageRecords.contextPage(admin)).items.length, 1);
+      now += 600000;
+      await task.scheduledSharing.tick(); assert.equal(calls, 3); assert.equal(accepted.length, 3);
+      assert.equal((await task.messageRecords.contextPage(groupScope)).items.length, 1);
+      assert.equal((await task.groupAccess.read(group.id)).pushPending, false);
+      // A restart reads the same claim; missed intervals coalesce into one attempt.
+      const { ScheduledSharing } = await import('../lib/scheduled-sharing.mjs');
+      task.scheduledSharing = new ScheduledSharing(task, () => now);
+      await task.scheduledSharing.tick(); assert.equal(calls, 3);
+      now += 86400000; phase = 'silent'; await task.scheduledSharing.tick();
+      assert.equal(calls, 5); assert.equal(accepted.length, 3);
+      await task.scheduledSharing.tick(); assert.equal(calls, 5);
+      await task.scheduledSharing.handle(admin, '/sharing current off');
+      now += 1200000; phase = 'revoke'; await task.scheduledSharing.tick();
+      assert.equal(accepted.length, 3); assert.equal((await task.scheduledSharing.records())[group.id].enabled, false);
+      // Stops are durable and schedule edits cannot silently restore them.
+      await task.stopConversation(groupScope);
+      await task.scheduledSharing.handle(admin, `/sharing ${group.id} on`);
+      now += 1200000; const stoppedCalls = calls; await task.scheduledSharing.tick(); assert.equal(calls, stoppedCalls);
+      assert.equal((await task.groupAccess.read(group.id)).taskBlocked, 'ADMIN_STOPPED');
+      await task.groupAccess.update(group.id, g => { g.taskBlocked = null; });
+      phase = 'uncertain'; const epoch = task.lane(groupScope).epoch;
+      await task.scheduledSharing.tick(); assert.equal(task.lane(groupScope).epoch, epoch);
+      assert.equal((await task.scheduledSharing.records())[group.id].enabled, true);
+      assert.equal((await task.groupAccess.read(group.id)).taskBlocked, null);
+      assert.equal((await task.groupAccess.read(group.id)).pushPending, false);
+      assert(notices.includes('QQ_SEND_UNCONFIRMED'));
+      now += 1200000; phase = 'limited'; await task.scheduledSharing.tick();
+      assert.equal((await task.groupAccess.read(group.id)).taskBlocked, null);
+      assert.equal((await task.groupAccess.read(group.id)).pushPending, false);
+      now += 1200000; phase = 'failed'; await task.scheduledSharing.tick();
+      await task.lane(groupScope).tail;
+      await task.groupAccess.tail;
+      await task.scheduledSharing.queue.idle;
+      assert.equal((await task.groupAccess.read(group.id)).taskBlocked, 'SEND_FAILED');
+      assert.equal((await task.scheduledSharing.records())[group.id].enabled, false);
+      assert.equal(accepted.length, 3);
+      assert.equal((await task.messageRecords.contextPage(groupScope)).items.length, 1);
+      assert(notices.includes('QQ_PUSH_FAILED')); // Owner reporting does not depend on model tool events.
+      await task.replyContacts.observe({ kind: 'c2c', senderId: 'contact', messageId: 'contact-message' });
+      const contactScope = 'c2c:contact', contactId = scopeId(contactScope);
+      await task.scheduledSharing.handle(admin, `/sharing ${contactId} on`);
+      now += 3600000; phase = 'send'; await task.scheduledSharing.tick();
+      assert.equal(accepted.length, 4);
+      await fixtureStore.write(task.chatAccess.path, { publicPrivateChat: false });
+      now += 3600000; const beforePrivateDenial = calls;
+      await task.scheduledSharing.tick(); assert.equal(calls, beforePrivateDenial);
+      await fixtureStore.write(task.chatAccess.path, { publicPrivateChat: true });
+      await task.replyContacts.block(contactScope);
+      await task.scheduledSharing.tick(); assert.equal(calls, beforePrivateDenial);
+      await task.stopConversation(contactScope);
+      assert.equal((await task.scheduledSharing.records())[contactId].enabled, false);
+      // Revocation after a simulated upload/reservation releases ownership without stopping tasks.
+      await task.groupAccess.update(group.id, g => { g.taskBlocked = null; g.pushError = null; });
+      await task.scheduledSharing.handle(admin, `/sharing ${group.id} on`);
+      rows = await task.scheduledSharing.records();
+      const revision = rows[group.id].revision;
+      const currentOnly = await task.replyRouting.session(groupScope, 'upload-check', () => true,
+        owner => task.scheduledSharing.check(groupScope, revision, () => true, owner), { currentOnly: true, kind: 'scheduled' });
+      await assert.rejects(currentOnly.send('admin:1', 'forbidden'), /REPLY_TARGET_NOT_ALLOWED/);
+      task.sendRoutedReply = async (_scope, _text, _active, beforeSend, _media, beforeCommit) => {
+        await beforeSend();
+        await task.scheduledSharing.handle(admin, `/sharing ${group.id} off`);
+        await beforeCommit();
+        assert.fail('revoked scheduled send reached submission');
+      };
+      await assert.rejects(currentOnly.send('current', 'cancelled before submission'), /REPLY_TURN_EXPIRED/);
+      const revoked = await task.groupAccess.read(group.id);
+      assert.equal(revoked.pushPending, false); assert.equal(revoked.taskBlocked, null); assert.equal(revoked.pushError, null);
+      await task.scheduledSharing.handle(admin, `/sharing ${group.id} on`);
+      const enabled = (await task.scheduledSharing.records())[group.id];
+      await task.groupAccess.update(group.id, g => { g.listen = false; });
+      await assert.rejects(task.scheduledSharing.check(groupScope, enabled.revision), /COLLECTION_DISABLED/);
+      await task.groupAccess.update(group.id, g => { g.listen = true; g.engage = true; });
+      now += 1200000; phase = 'intake'; await task.scheduledSharing.tick();
+    } finally { await task.close(); }
+  }
+  {
     assert.throws(() => new VideoController({ store, admins: [], claimFirstAdmin: true }), /ADMIN_IDENTITY_REQUIRED/);
     const { assertMessageAccess } = await import('../lib/message-access.mjs');
     const authStore = new Store(join(root, 'explicit-auth'));

@@ -56,7 +56,8 @@ try {
     '/models', '/models 2', '/thinking', '/groups', `/group view ${id}`, `/group more ${id}`,
     `/group schedule ${id}`, ...['chars', 'count', 'wait', 'context', 'messages'].map(field => `/group schedule ${id} ${field}`),
     `/group-models ${id}`, `/group-thinking ${id}`, `/group-memory ${id}`,
-    '/memory', '/contents', '/stop', '/help', '/status', '/context-sharing'];
+    '/memory', '/contents', '/stop', '/help', '/status', '/context-sharing',
+    '/sharing', '/sharing current', `/sharing ${id}`];
   for (const command of pages) {
     const response = await render(command); menus.set(command, response);
     assert.equal(typeof response.text, 'string', command);
