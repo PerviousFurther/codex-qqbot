@@ -256,6 +256,8 @@ Private-only `/web-access` routes live in `BotCommands` before inference. `WebAc
 
 ## Workspace data
 
+`Files.save` defaults to byte-preserving `format=original` for every source. Filename extensions choose validation, not encoding. Only explicit `gif`, `video` or `audio` runs `FileMediaEncoder`; bitrate options without an encoding format fail before acquisition. There is no extension-driven automatic conversion, source-specific passthrough or stream-header probe. Source authorization, streamed size/signature checks and atomic publication retain their existing owners.
+
 `WorkspaceFiles` owns flat-name/directory/regular-file guards, legacy UTF-8 data and scoped clearing. `StoredFiles` adds selected binary/text files: immutable `.data-ID` byte files and a scoped `.files.sqlite` publication index under the existing workspace. `writeAtomic` streams and fsyncs complete output before a SQLite transaction changes the logical name mapping. Explicit overwrite is required, failed/cancelled output leaves the old mapping intact, and concurrent create conflicts are checked transactionally. Previous flat text files remain readable without a migration. Readers open guarded descriptors and stream through the same signature/UTF-8 validator as writers; text/images materialize only within their per-file limits for MCP output. Other kinds return metadata without buffering the entire file. No operation executes stored files, imports them or makes them a process cwd.
 
 Conversation maintenance and group-runtime clearing remove scoped workspace files together with scoped records and image assets. Context refresh retains them. No host bind mount or native shell/edit permission is added.

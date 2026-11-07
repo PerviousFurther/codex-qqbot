@@ -194,8 +194,17 @@ try {
   assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
   assert.equal((await workspace.list()).files.filter(f => f.name === 'race.txt').length, 1);
   await files.save({ name: 'qq.mp4', attachment_id: '1'.repeat(32) }); assert.equal(encodes, 0);
-  await files.save({ name: 'qq-compressed.mp4', attachment_id: '1'.repeat(32), bitrate_kbps: 300 }); assert.equal(encodes, 1);
+  assert.deepEqual((await workspace.load('qq.mp4')).bytes, mp4);
+  await assert.rejects(files.save({ name: 'ambiguous.mp4', attachment_id: '1'.repeat(32), bitrate_kbps: 300 }), /FILE_ENCODING_OPTIONS_INVALID/);
+  await files.save({ name: 'qq-compressed.mp4', attachment_id: '1'.repeat(32), format: 'video', bitrate_kbps: 300 }); assert.equal(encodes, 1);
   await files.save({ name: 'speech.mp3', attachment_id: '1'.repeat(32), format: 'audio' }); assert.equal(encodes, 2);
+  await files.save({ name: 'qq-explicit.mp4', attachment_id: '1'.repeat(32), format: 'video' }); assert.equal(encodes, 3);
+  const publicFiles = new Files({ scope, store, encoder, downloadPublic: async (_url, { consume }) => ({ value: await consume([mp4.subarray(0, 5), mp4.subarray(5)], { url: 'https://github.com/fixture.mp4' }) }) });
+  const originalSave = await publicFiles.save({ name: 'public.mp4', url: 'https://github.com/fixture.mp4' });
+  assert.equal(encodes, 3); assert.equal(originalSave.preserved, true); assert.equal(originalSave.format, 'original');
+  assert.deepEqual((await workspace.load('public.mp4')).bytes, mp4);
+  await publicFiles.save({ name: 'public-converted.mp4', url: 'https://github.com/fixture.mp4', format: 'video' });
+  assert.equal(encodes, 4);
   assert.equal((await files.read('qq.mp4'))[0].single().kind, 'video');
   const asset = await savedImages.save(scope, png, { label: 'public pixels', source: { kind: 'public_image' }, shareable: true });
   await files.save({ name: 'saved.png', asset_id: asset.asset_id });
@@ -270,6 +279,7 @@ try {
   const hints = []; const updates = new RequestUpdates({ toolMonitor: true }, async value => hints.push(value));
   for (const name of tools.keys()) { assert(Object.hasOwn(toolPolicy(), name)); updates.update({ kind: 'tool', name }); updates.update({ kind: 'tool-result', name, status: 'completed', elapsedMs: 1 }); }
   await updates.close(); assert.equal(hints.length, 8);
+  assert.equal(tools.get('save_file').schema.parse({ name: 'default.mp4', url: 'https://github.com/fixture' }).format, 'original');
   const input = join(root, 'synthetic-input'); await writeFile(input, mp4);
   let duration = 2; let starts = 0; let stopped = 0; let args;
   const native = new FileMediaEncoder({ run: async () => Buffer.from(JSON.stringify({ format: { duration }, streams: [{ codec_type: 'video', width: 16, height: 16, bit_rate: 400000 }, { codec_type: 'audio' }] })),
