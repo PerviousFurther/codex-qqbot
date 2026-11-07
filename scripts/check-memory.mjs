@@ -85,7 +85,7 @@ try {
   await controller.run(scope, 'fixture', {}, { background: true, purpose: 'batch', onReply: async () => {} });
   assert.equal(sent, 1);
   assert.deepEqual(checked, ['batch', 'revoked']);
-  // Generic source IDs, public projection, legacy data readability and stable
+  // Generic source IDs, public projection, restart indexing and stable
   // deduplication are checked using fresh records, never runtime state.
   const { History } = await import('../lib/history.mjs');
   const { ContentCleanup } = await import('../lib/content-cleanup.mjs');
@@ -99,15 +99,23 @@ try {
   assert(!JSON.stringify(await history.records()).includes('Scoped'));
   assert((await history.menu()).buttons.rows.flat().some(button => button.command === `/content ${content.id}`));
   await assert.rejects(store.remember(scope, { url: 'https://github.com/file?access_token=private', title: 'Private', summary: 'x' }), /CONTENT_PRIVATE_URL/);
-  const legacyId = 'BV1234567890';
-  await store.write(store.contentPath(scope, legacyId), { bvid: legacyId, title: 'Saved video', summary: 'Existing facts',
-    updatedAt: new Date().toISOString() });
+  // A deterministic URL key needs no scan of existing public history.
+  const originalRecords = History.prototype.records;
+  History.prototype.records = async () => { throw new Error('UNEXPECTED_HISTORY_SCAN'); };
+  try {
+    const revised = await store.remember(scope, { url: content.url, kind: 'webpage', title: 'Public article', summary: 'Updated public facts' });
+    assert.equal(revised.id, content.id);
+    const otherScope = await store.remember('c2c:admin', { url: content.url, kind: 'webpage', title: 'Public article', summary: 'Same public source' });
+    assert.equal(otherScope.id, content.id);
+  } finally { History.prototype.records = originalRecords; }
+  assert.equal((await history.records()).filter(item => item.url === content.url).length, 1);
+  // Startup indexing repairs an interrupted current-format publication.
+  const { contentSource } = await import('../lib/content-source.mjs');
+  const video = { ...contentSource('https://www.bilibili.com/video/BV1234567890/'), kind: 'video',
+    title: 'Saved video', summary: 'Observed public facts', updatedAt: new Date().toISOString() };
+  await store.write(store.contentPath(scope, video.id), video);
   await history.indexSavedContent();
-  const legacy = (await history.records()).find(item => item.id === legacyId);
-  assert.equal(legacy.url, `https://www.bilibili.com/video/${legacyId}/`);
-  const revised = await store.remember(scope, { url: legacy.url, kind: 'video', title: 'Saved video', summary: 'Updated public facts' });
-  assert.equal(revised.id, legacyId);
-  assert.equal((await history.records()).filter(item => item.url === legacy.url).length, 1);
+  assert.equal((await history.records()).find(item => item.id === video.id).url, video.url);
   const cleanup = new ContentCleanup(store, () => {});
   await store.write(cleanup.path, { enabled: false, nextAt: 123 });
   assert.deepEqual(await cleanup.read(), { enabled: false, nextAt: 123 });
@@ -115,7 +123,7 @@ try {
   const cleared = await cleanup.clean(Infinity);
   assert.equal(cleared.history, 2); assert.equal((await history.records()).length, 0);
   await cleanup.close();
-  console.log('Offline shared-memory, generic content history/deduplication, legacy readability and administrator-help checks passed.');
+  console.log('Offline shared-memory, generic content history/deduplication, restart indexing and administrator-help checks passed.');
 } finally {
   await controller?.groupContext.close();
   await rm(root, { recursive: true, force: true });

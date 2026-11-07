@@ -1,5 +1,13 @@
 # Current handoff
 
+## Canonical public-content IDs without legacy scans (2026-11-07; deployment pending)
+
+Store.remember now uses the canonical URL digest directly; saving no longer enumerates public history to preserve retired BV IDs. Removed BV filename/command alternatives, bvid fallbacks and the old body-to-URL converter from public-content reads/publication/cleanup. Current URL-keyed records retain their IDs, facts, scoped observations and public projection. Startup indexing still repairs interrupted current-format publication under the shared content lock.
+
+Compatibility: BV-named scoped summaries and public-history records, including URL-bearing records previously saved under retained BV IDs, stop listing/reading. Existing legacy files and activity metadata are not migrated, rewritten or deleted. They remain available for manual operator handling; current cleanup ignores unsupported filenames. Existing image/chat records, credentials, source permissions and saved cleanup settings are unaffected.
+
+Offline memory/history and administrator-UI checkpoints passed, with synthetic current-format restart indexing, identical IDs across scopes, repeated-save deduplication without history enumeration, source privacy and the existing cleanup/confirmation checks. Changed-module syntax/import and whitespace checks passed. No production-data read/mutation, model, QQ, browser or service restart was used. The user deploys from /home/YUE___/llm-bot with `docker compose up -d --build bot --no-deps`; preserve volumes, preferences, schedules, grants and stops.
+
 ## File saving without implicit conversion (2026-11-07; deployment pending)
 
 save_file now defaults to format=original for public downloads, QQ attachments and assets. Extensions select signature/format validation only. Encoding requires explicit gif/video/audio; bitrate without a conversion format is rejected before acquisition. Removed auto mode, extension-driven MP4 compression, the QQ passthrough exception and its stream-header probe. Existing saved bytes, source authorization, format/size bounds, atomic overwrite/cancellation and shared-source publication checks are unchanged. No stored files were converted or deleted.
