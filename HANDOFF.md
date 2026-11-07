@@ -1,5 +1,11 @@
 # Current handoff
 
+## Application deployment observed (2026-11-07 12:35 UTC)
+
+At the user's explicit instruction, `docker compose up -d --build bot` completed successfully from /home/YUE___/llm-bot. Only bot was rebuilt/recreated in the command output. The image was built from the current working tree at b0db456, including the pre-existing uncommitted notes/workspace-path source changes. This deploys the native browser transport and the subsequent explicit-save, canonical-content-ID and model-input simplifications; the deployment-pending labels below are superseded by this observation.
+
+Passive inspection found llm-watch-video-bot-1 running, started at 2026-11-07T12:35:33Z, restart count zero and OOMKilled=false. Sanitized startup metadata included connected, paused and idle states. Existing volumes, credentials, settings, schedules and stops were not manually changed; no gateway/cloudcli/cloudflared restart or test model/browser/QQ action was invoked. Container/channel startup does not establish successful live replies or webpage compatibility; those remain operator-validated.
+
 ## Explicit public recall and canonical-only model input (2026-11-07; deployment pending)
 
 Ordinary model preparation no longer reads activity selection, scoped public summaries or global public history. Removed their automatic merged injection and the memory argument through Controller/CodexAdapter/agentInput. Public facts remain available through recall_content; operator history/status and previously supplied thread context remain intact. Removed the parallel private image-reference argument: attachment/image references are supplied only through the canonical message projection. Group input no longer reconstructs bodies or speakers from index text/images/member fields. record_ref values pass unchanged; materialized records preserve canonical speaker metadata and unknown timestamps. Source receipts, batching, explicit history/compaction, scoped media reads and authorization retain their existing owners. Stored originals/files/preferences are not rewritten or deleted.
