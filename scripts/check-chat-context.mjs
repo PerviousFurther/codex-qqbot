@@ -39,6 +39,7 @@ try {
     });
   }
   const groupMessage = message('group', 'target', 'shared group text');
+  groupMessage.senderName = '小月';
   groupMessage.structure = await controller.messageRecords.capture('group:target', groupMessage, null, true);
   await controller.groupContext.append(groupMessage);
   const batchBefore = await controller.groupContext.batchStatus('group:target');
@@ -54,14 +55,38 @@ try {
   const groupPage = await reader(request('read', { target, query: 'group' }));
   assert.equal(groupPage.items[0].components[0].text, 'shared group text');
   assert(groupPage.items[0].speaker.alias.startsWith('speaker:'));
+  assert.equal(groupPage.items[0].speaker.name, '小月');
   assert(!JSON.stringify(groupPage).includes('SPEAKER_ID_SENTINEL'));
+  assert.equal((await reader(request('read', { target, query: '小月' }))).items[0].messageId, groupMessage.messageId);
+  assert.equal((await reader(request('read', { target, query: 'SPEAKER_ID_SENTINEL' }))).items.length, 0);
+  // Memory nicknames survive a new turn; aliases distinguish speakers only
+  // within that turn and do not assert identity across conversations.
+  const nicknameReader = controller.chatContext.session('c2c:operator', check);
+  const nicknameTarget = (await nicknameReader(request('list'))).items.find(row => row.kind === 'group').id;
+  const nicknamePage = await nicknameReader(request('read', { target: nicknameTarget, query: '小月' }));
+  assert.equal(nicknamePage.items[0].speaker.name, '小月');
+  assert.notEqual(nicknamePage.items[0].speaker.alias, groupPage.items[0].speaker.alias);
+  const sameName = { ...message('group', 'target', 'another participant'), senderName: '小月', senderId: 'OTHER_SPEAKER_SENTINEL' };
+  await controller.messageRecords.capture('group:target', sameName, null, true);
+  const sameNamePage = await reader(request('read', { target, query: '小月' }));
+  assert.equal(sameNamePage.items.length, 2);
+  assert.equal(new Set(sameNamePage.items.map(item => item.speaker.alias)).size, 2);
+  assert(!JSON.stringify(sameNamePage).includes('OTHER_SPEAKER_SENTINEL'));
+  const older = { ...message('group', 'target', 'older remembered topic'), senderName: '旧昵称' };
+  await controller.messageRecords.capture('group:target', older, null, true);
+  (await controller.messageRecords.database('group:target')).prepare('UPDATE records SET received=? WHERE id=?')
+    .run(Date.now() - 86400000, older.messageId);
+  assert.equal((await reader(request('read', { target, query: '旧昵称' }))).items.length, 0);
+  assert.equal((await reader(request('read', { target, query: '旧昵称', since: new Date(Date.now() - 2 * 86400000).toISOString() }))).items[0].messageId, older.messageId);
   const referenceOnly = message('group', 'target', 'REF_ONLY_FIXTURE');
   referenceOnly.attachments = Array.from({ length: 80 }, (_, i) => ({ content_type: 'file', filename: `fixture-${i}.txt` }));
+  referenceOnly.senderName = '折叠昵称';
   await controller.messageRecords.capture('group:target', referenceOnly, null, true);
   const referencePage = await reader(request('read', { target, query: 'REF_ONLY_FIXTURE' }));
   assert.equal(referencePage.items[0].type, 'record_ref');
   assert.equal(referencePage.items[0].messageId, referenceOnly.messageId);
   assert(!('components' in referencePage.items[0]));
+  assert.equal(referencePage.items[0].speaker.name, '折叠昵称');
   assert(!JSON.stringify(groupPage).includes('PRIVATE_NAME_SENTINEL'));
   assert.equal(groupPage.items[0].messageId, groupMessage.messageId); // Graph reference for shared detail reads.
   assert.equal((await reader(request('read', { target, query: 'no-match' }))).items.length, 0);
@@ -133,6 +158,10 @@ try {
   const alias = JSON.parse(listed.content[0].text).items.find(row => row.kind === 'group').id;
   const read = await tools.get('read_chat_context').action({ turn_id: turnId, target: alias, query: '', since: '', until: '', offset: 0, limit: 20 });
   assert(!read.isError); assert(JSON.stringify(read).includes('shared group text'));
+  const nicknameRead = await tools.get('read_chat_context').action({ turn_id: turnId, target: alias, query: '小月', since: '', until: '', offset: 0, limit: 20 });
+  assert(!nicknameRead.isError);
+  assert.equal(JSON.parse(nicknameRead.content[0].text).items.filter(item => item.speaker.name === '小月').length, 2);
+  assert(!JSON.stringify(nicknameRead).includes('SPEAKER_ID_SENTINEL'));
   {
 const face={q_sid:'76',q_des:'赞',emoji_name_alias:['强'],url:'PRIVATE_URL',extra:'PRIVATE_FIELD'};
 const c={ready:true,accepting:true,generation:1,account:'111111',client:{
@@ -340,6 +369,7 @@ await assert.rejects(owner.search('赞',async()=>{}),/SNOWLUMA_CONNECTION_UNAVAI
     sharedJSON += page.text; sharedOffset = page.nextOffset;
   } while (sharedOffset !== null);
   assert.equal(JSON.parse(sharedJSON).components.find(c => c.type === 'text').text, sharedLong.content);
+  assert.equal(JSON.parse(sharedJSON).speaker.name, sharedLong.senderName);
   // Shared metadata-only attachments are present even when there is no text.
   const fileMessage = { ...message('group', 'target', ''), attachments: [{ content_type: 'file', filename: 'fixture.txt', url: 'https://multimedia.nt.qq.com.cn/fixture' }] };
   await controller.messageRecords.capture('group:target', fileMessage, null, true);
