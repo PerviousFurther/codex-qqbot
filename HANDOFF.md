@@ -1,5 +1,13 @@
 # Current handoff
 
+## Explicit public recall and canonical-only model input (2026-11-07; deployment pending)
+
+Ordinary model preparation no longer reads activity selection, scoped public summaries or global public history. Removed their automatic merged injection and the memory argument through Controller/CodexAdapter/agentInput. Public facts remain available through recall_content; operator history/status and previously supplied thread context remain intact. Removed the parallel private image-reference argument: attachment/image references are supplied only through the canonical message projection. Group input no longer reconstructs bodies or speakers from index text/images/member fields. record_ref values pass unchanged; materialized records preserve canonical speaker metadata and unknown timestamps. Source receipts, batching, explicit history/compaction, scoped media reads and authorization retain their existing owners. Stored originals/files/preferences are not rewritten or deleted.
+
+Ten affected offline checkpoints passed: content codecs, message detail/images, conversation events, cross-chat context, group behavior, Codex lifecycle, memory/public recall, MCP codecs, send limits and reply routing. Fixtures cover the existing mixed share-card/GIF/file matrix, private/group model references and actual tool pixels, shallow paging, opaque references, missing canonical bodies, unknown speaker/time, explicit public recall without turn-time history scans, receipt isolation, cancellation and source revocation. All 177 modules passed syntax checks and changed libraries passed imports; whitespace checks passed. Synthetic prototypes were removed. No model/browser/QQ call, production-data experiment, maintenance action or service restart was used.
+
+The user deploys from /home/YUE___/llm-bot with `docker compose up -d --build bot --no-deps`, preserving volumes, credentials, authorization, preferences, schedules and stopped tasks. This changes future input supply only; it does not erase facts already supplied to an existing model thread. The operator validates live private/group turns and on-demand recall after deployment.
+
 ## Canonical public-content IDs without legacy scans (2026-11-07; deployment pending)
 
 Store.remember now uses the canonical URL digest directly; saving no longer enumerates public history to preserve retired BV IDs. Removed BV filename/command alternatives, bvid fallbacks and the old body-to-URL converter from public-content reads/publication/cleanup. Current URL-keyed records retain their IDs, facts, scoped observations and public projection. Startup indexing still repairs interrupted current-format publication under the shared content lock.

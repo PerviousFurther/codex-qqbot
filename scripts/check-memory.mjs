@@ -65,6 +65,7 @@ try {
   // switch changed while the outgoing message is queued must block submission.
   let phase = 'batch'; let sent = 0; const checked = [];
   const adapter = { reset: async () => {}, run: async options => {
+    assert(!Object.hasOwn(options, 'memory'));
     const aliases = options.replyTargets.map(target => target.id);
     assert.deepEqual(aliases, ['current', 'admin:1']);
     if (phase === 'revoked') {
@@ -74,6 +75,9 @@ try {
     return { sharedState: null };
   } };
   controller = new VideoController({ adapter, store, admins: ['admin'] });
+  controller.history.records = async () => { throw new Error('UNEXPECTED_TURN_HISTORY_READ'); };
+  const readContext = store.context;
+  store.context = async () => { throw new Error('UNEXPECTED_TURN_CONTEXT_READ'); };
   controller.sendRoutedReply = async (target, text, active, beforeSend, media, beforeCommit) => {
     await beforeSend();
     if (phase === 'revoked') await controller.groupAccess.update(id, row => { row.engage = false; });
@@ -85,6 +89,7 @@ try {
   await controller.run(scope, 'fixture', {}, { background: true, purpose: 'batch', onReply: async () => {} });
   assert.equal(sent, 1);
   assert.deepEqual(checked, ['batch', 'revoked']);
+  store.context = readContext;
   // Generic source IDs, public projection, restart indexing and stable
   // deduplication are checked using fresh records, never runtime state.
   const { History } = await import('../lib/history.mjs');
@@ -116,6 +121,12 @@ try {
   await store.write(store.contentPath(scope, video.id), video);
   await history.indexSavedContent();
   assert.equal((await history.records()).find(item => item.id === video.id).url, video.url);
+  const { registerContentTools } = await import('../lib/tools/content.mjs');
+  const contentTools = new Map();
+  registerContentTools((name, _description, _schema, action) => contentTools.set(name, action), { store, scope });
+  const recalled = (await contentTools.get('recall_content')({ query: 'Public article' }))[0].single();
+  assert.equal(recalled.current[0].id, content.id); assert.equal(recalled.public[0].id, content.id);
+  assert.equal(recalled.untrusted, true);
   const cleanup = new ContentCleanup(store, () => {});
   await store.write(cleanup.path, { enabled: false, nextAt: 123 });
   assert.deepEqual(await cleanup.read(), { enabled: false, nextAt: 123 });

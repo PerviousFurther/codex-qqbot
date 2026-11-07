@@ -449,7 +449,8 @@ try {
   }
   const longText = 'full user text '.repeat(300);
   const input = JSON.parse(agentInput({ text: longText, messageContent: card, groupContext: { messages: [
-    { messageId: 'g1', timestamp: '26/01/01-08:00', text: 'batch body', revision: 1 },
+    { message: { type: 'record', messageId: 'g1', timestamp: '2026-01-01T00:00:00Z', components: [{ type: 'text', text: 'batch body' }] },
+      timestamp: '26/01/01-08:00', revision: 1 },
   ] } }));
   assert.equal(input.type, 'record'); assert.equal(input.timestamp, undefined); assert.equal(input.speaker, undefined);
   assert(!input.components.some(item => item.type === 'text' && item.text === longText));
@@ -461,6 +462,7 @@ try {
   // Initial input and explicit detail use the same shallow representation.
   const foreground = new ConversationRequests({ store, messageImages: images, messageRecords: records, recordMessageElements() {} });
   const prepared = await foreground.prepare({ scope, private: true, admin: false }, incoming('forwarded'));
+  assert(!Object.hasOwn(prepared, 'messageImages'));
   assert.deepEqual(prepared.messageContent, contentCodecs.value('message.record', await records.find(scope, 'forwarded')).to('message.content').single());
   assert(!JSON.stringify(prepared).includes('DEEP_BODY'));
 
@@ -574,6 +576,18 @@ try {
   assert.equal(JSON.parse(agentInput({ messageContent: metadataRef })).components[0].type, 'record_ref');
   const groupRefInput = JSON.parse(agentInput({ groupContext: { messages: [{ message: metadataRef }] } }));
   assert.equal(groupRefInput.components[0].components[0].type, 'record_ref');
+  const indexOnly = { revision: 42, timestamp: '26/11/07-08:00', openid: 'INDEX_IDENTITY', name: 'INDEX_NAME',
+    text: 'INDEX_BODY', images: [{ id: 'INDEX_IMAGE' }] };
+  const canonicalOnly = JSON.parse(agentInput({ groupContext: { messages: [
+    { ...indexOnly, message: metadataRef },
+    { ...indexOnly, message: { type: 'record', messageId: 'unknown-source', timestamp: null, components: [] } },
+  ] } }));
+  assert.deepEqual(canonicalOnly.components[0].components[0], metadataRef);
+  assert.equal(canonicalOnly.components[0].components[1].timestamp, null);
+  assert.equal(canonicalOnly.components[0].components[1].speaker, undefined);
+  assert(!JSON.stringify(canonicalOnly.components[0]).includes('INDEX_'));
+  assert.throws(() => agentInput({ groupContext: { messages: [indexOnly] } }), /MESSAGE_RECORD_FORMAT_UNSUPPORTED/);
+
   const manyAttachments = await records.capture(scope, incoming('attachments', { attachments:
     Array.from({ length: 30 }, (_, i) => ({ content_type: 'image/png', url: `https://gchat.qpic.cn/fixture-${i}` })) }), false);
   assert.equal(media(manyAttachments).length, 30);
