@@ -8,7 +8,6 @@ import https from 'node:https';
 import dns from 'node:dns/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
-import { openPublicWebpage } from '../lib/web-renderer.mjs';
 import { WebSession } from '../lib/web-session.mjs';
 import { WebOperationBudget } from '../lib/web-operation-budget.mjs';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
@@ -18,7 +17,6 @@ import { execFileSync } from 'node:child_process';
 import { VideoController } from '../lib/controller.mjs';
 import { scopeId } from '../lib/policy.mjs';
 import { Store } from '../lib/store.mjs';
-import { WebReader } from '../lib/web-reader.mjs';
 import { WebAccessRequests } from '../lib/web-access-requests.mjs';
 import { configureWebAccess } from '../lib/web-access-policy.mjs';
 import { approvalHost, webAccessState } from '../lib/web-access-state.mjs';
@@ -71,12 +69,7 @@ try {
   assert.equal(execFileSync(process.execPath, ['--input-type=module', '-e', child, root, `https://${host}/`], { encoding: 'utf8' }).trim(), host);
   await owner.handle('c2c:fixture-admin', `/web-access deny ${first.id}`);
   assert((await owner.read()).approved.includes(host));
-  const cachedReader = new WebReader();
-  cachedReader.cache.set('https://github.com/approval-cache', { at: Date.now(), url: `https://${host}/final`, text: 'fixture cached body' });
-  assert.equal((await cachedReader.read('https://github.com/approval-cache', 0, 1000)).text, 'fixture cached body');
   await owner.handle('c2c:fixture-admin', `/web-access remove ${host}`);
-  await assert.rejects(cachedReader.read('https://github.com/approval-cache', 0, 1000), /WEB_DOMAIN_NOT_ALLOWED/);
-  await cachedReader.close();
   assert.throws(() => validatePublicURL(`https://${host}/`), /WEB_DOMAIN_NOT_ALLOWED/);
   const beforeAdult = notices.length;
   await assert.rejects(owner.request('onlyfans.com', options), /WEB_ADULT_SITE_BLOCKED/);
@@ -140,9 +133,10 @@ try {
 
   const endpoints = new Map(); let requestedHost, requestedTurn;
   registerWebTools(toolRegistrar({ registerTool(name, _options, run) { endpoints.set(name, run); } }, toolPolicy()), {
-    read: async (url, _offset, _limit, options) => authorizePublicURL(url, options),
-  }, { scope: 'group:fixture', store: { root, read: async () => ({ allowed: true }) }, stageImages: {},
-    webDomains: { check: async () => {}, wait: async (value, turnId) => { requestedHost = value; requestedTurn = turnId; return 'denied'; } },
+    scope: 'group:fixture', store: { root, read: async () => ({ allowed: true }) }, stageImages: {},
+    webSession: { readPage: async (turnId, { url }) => authorizePublicURL(url, { requestDomain: async value => {
+      requestedHost = value; requestedTurn = turnId; return 'denied';
+    } }) },
   });
   const failedRead = await endpoints.get('read_webpage')({ url: 'https://blocked.example/private-path?SECRET_QUERY', turn_id: 'tool-turn' });
   assert(failedRead.isError);
@@ -171,27 +165,27 @@ try {
   const sockets = [];
   let responseBody = Buffer.from('fixture');
   mock.method(dns, 'lookup', async () => [{ address: '8.8.8.8', family: 4 }]);
-  mock.method(https, 'request', (url, options, callback) => {
+  mock.method(https, 'get', (url, options, callback) => {
     const request = new EventEmitter();
-    request.end = body => {
-      sockets.push({ url: url.href, method: options.method, body: body?.toString(), headers: options.headers });
+    const body = undefined;
+    {
+      sockets.push({ url: url.href, method: 'GET', body: body?.toString(), headers: options.headers });
       const redirect = url.hostname === 'github.com';
       const response = Readable.from(redirect ? [] : [responseBody]);
       response.statusCode = redirect ? 307 : 200;
       response.headers = redirect ? { location: 'https://continue.approval-example.org/finish' } : { 'content-type': 'text/plain' };
       queueMicrotask(() => callback(response));
-    };
+    }
     return request;
   });
   syncBuiltinESMExports();
   try {
-    const resource = downloadPublicResource('https://github.com/submit', { types: /^text\/plain/, requestDomain: gate,
-      browserRequest: { method: 'POST', body: Buffer.from('exact-body'), headers: {} } });
+    const resource = downloadPublicResource('https://github.com/submit', { types: /^text\/plain/, requestDomain: gate });
     await until(async () => (await owner.read()).requests.some(item => item.host === 'continue.approval-example.org'));
-    assert.equal(sockets.length, 1); // First POST happened once; redirect has no socket yet.
+    assert.equal(sockets.length, 1); // First GET happened once; redirect has no socket yet.
     await decide('continue.approval-example.org', 'allow');
     assert.equal((await resource).bytes.toString(), 'fixture');
-    assert.deepEqual(sockets.map(item => [item.method, item.body]), [['POST', 'exact-body'], ['POST', 'exact-body']]);
+    assert.deepEqual(sockets.map(item => [item.method, item.body]), [['GET', undefined], ['GET', undefined]]);
     const denied = authorizePublicURL('https://denied-wait.approval-example.org/', { requestDomain: gate });
     const rejected = assert.rejects(denied, /WEB_APPROVAL_DENIED/);
     await decide('denied-wait.approval-example.org', 'deny'); await rejected;
@@ -202,95 +196,6 @@ try {
     await until(async () => (await owner.read()).requests.some(item => item.host === 'cancel-wait.approval-example.org'));
     cancelled.abort(); await stopping;
     await assert.rejects(authorizePublicURL('https://127.0.0.1/', { requestDomain: gate }), /WEB_APPROVAL_UNAVAILABLE/);
-    // Exercise the actual browser route handler with a synthetic page. The
-    // route must reach approval before DNS/HTTP, including POST navigation.
-    let routeHandler, routePending = false, releaseRoute;
-    const routeApproval = new Promise(resolve => { releaseRoute = resolve; });
-    const routePage = new EventEmitter(); const routeFrame = { page: () => routePage };
-    Object.assign(routePage, { mainFrame: () => routeFrame, setDefaultTimeout() {}, setDefaultNavigationTimeout() {},
-      waitForTimeout: async () => {}, url: () => 'about:blank',
-      evaluate: async () => ({ title: 'Synthetic page', text: '', scroll_y: 0 }),
-      screenshot: async () => Buffer.from('synthetic pixels'),
-      evaluateHandle: async () => ({ getProperties: async () => new Map(), evaluate: async () => [], dispose: async () => {} }) });
-    const routeContext = new EventEmitter();
-    Object.assign(routeContext, { routeWebSocket: async () => {}, addInitScript: async () => {}, newPage: async () => routePage,
-      route: async (_pattern, handler) => { routeHandler = handler; }, close: async () => {} });
-    const rendered = await openPublicWebpage({ newContext: async () => routeContext }, null, {
-      wait_ms: 0, requestDomain: async host => { routePending = true; assert.equal(host, 'route-wait.approval-example.org'); await routeApproval; return 'approved'; },
-    });
-    let fulfilled = 0, aborted = 0;
-    try {
-      const routed = routeHandler({ request: () => ({ isNavigationRequest: () => true, frame: () => routeFrame,
-        resourceType: () => 'document', url: () => 'https://route-wait.approval-example.org/submit', method: () => 'POST',
-        allHeaders: async () => ({}), postDataBuffer: () => Buffer.from('route-body') }),
-        fulfill: async () => { fulfilled++; }, abort: async () => { aborted++; } });
-      await until(() => routePending);
-      assert.equal(sockets.length, 2); assert.equal(fulfilled, 0); assert.equal(aborted, 0);
-      await owner.request('route-wait.approval-example.org', options);
-      await decide('route-wait.approval-example.org', 'allow'); releaseRoute();
-      await routed;
-      assert.equal(fulfilled, 1); assert.equal(aborted, 0);
-      assert.equal(sockets.length, 3); assert.equal(sockets.at(-1).body, 'route-body');
-      // Exercise cumulative traffic beyond both former caps without Chromium.
-      responseBody = Buffer.alloc(512 * 1024, 97);
-      for (let index = 0; index < 90; index++) await routeHandler({
-        request: () => ({ isNavigationRequest: () => false, frame: () => routeFrame, resourceType: () => 'fetch',
-          url: () => `https://route-wait.approval-example.org/resource-${index}`, method: () => 'GET',
-          allHeaders: async () => ({}), postDataBuffer: () => null }),
-        fulfill: async () => { fulfilled++; }, abort: async () => { aborted++; },
-      });
-      const snapshot = await rendered.snapshot();
-      assert(snapshot.requests > 80); assert(snapshot.transferred_bytes > 32 * 1024 * 1024);
-      assert.equal(snapshot.image.toString(), 'synthetic pixels'); assert.equal(aborted, 0);
-      assert.equal(fulfilled, 91); responseBody = Buffer.from('fixture');
-      // Real renderer upload and media routes, still entirely synthetic.
-      let fileAllowed = true, selectedPayload;
-      const uploadFile = { name: 'fixture.bin', mimeType: 'application/octet-stream', bytes: Buffer.alloc(70000, 65),
-        assertAccess: async () => { if (!fileAllowed) throw new Error('FILE_CHANGED'); } };
-      const input = { asElement() { return this; }, dispose: async () => {},
-        evaluate: async fn => fn({ isConnected: true, tagName: 'INPUT', type: 'file' }),
-        setInputFiles: async payload => { selectedPayload = payload; } };
-      routePage.evaluateHandle = async () => ({ getProperties: async () => new Map([['0', input]]),
-        evaluate: async () => [{ tag: 'input', attributes: { type: 'file' }, text: '', visible: false }], dispose: async () => {} });
-      const uploadId = (await rendered.readDom({ selector: 'input[type=file]' })).elements[0].element_id;
-      assert.equal((await rendered.upload(uploadId, uploadFile, 0)).upload_confirmed, false);
-      assert(selectedPayload.buffer.equals(uploadFile.bytes)); assert(!('path' in selectedPayload));
-      const submit = (body, headers = {}, type = 'fetch') => routeHandler({
-        request: () => ({ isNavigationRequest: () => false, frame: () => routeFrame, resourceType: () => type,
-          url: () => 'https://route-wait.approval-example.org/upload', method: () => body ? 'POST' : 'GET',
-          allHeaders: async () => headers, postDataBuffer: () => body }),
-        fulfill: async () => { fulfilled++; }, abort: async () => { aborted++; },
-      });
-      await submit(Buffer.concat([Buffer.from('header'), uploadFile.bytes, Buffer.from('tail')]));
-      assert.equal(fulfilled, 92); assert.equal(aborted, 0);
-      await submit(Buffer.alloc(70000, 66)); assert.equal(aborted, 1);
-      fileAllowed = false; const beforeRevoke = sockets.length;
-      await submit(uploadFile.bytes); assert.equal(aborted, 2); assert.equal(sockets.length, beforeRevoke);
-      fileAllowed = true;
-      await submit(null, { range: 'bytes=0-15' }, 'media');
-      assert.equal(fulfilled, 93); assert.equal(sockets.at(-1).headers.range, 'bytes=0-15');
-
-    } finally { releaseRoute(); await rendered.close(); }
-    // Saved cookies reach the checked initial request, never a cross-origin redirect.
-    const cookie = { name: 'fixture', value: 'secret', domain: 'github.com', path: '/', expires: -1,
-      httpOnly: true, secure: true, sameSite: 'Lax' };
-    let contextOptions, savedCookies, contextClosed = false;
-    routePage.goto = async () => ({});
-    routeContext.cookies = async url => { assert(!contextClosed); assert(!url || url === 'https://github.com/cookies'); return [cookie]; };
-    routeContext.close = async () => { contextClosed = true; };
-    const beforeCookies = sockets.length;
-    const cookiePage = await openPublicWebpage({ newContext: async options => { contextOptions = options; return routeContext; } },
-      'https://github.com/cookies', { cookies: [cookie], saveCookies: async value => { savedCookies = value; }, wait_ms: 0 });
-    assert.deepEqual(contextOptions.storageState, { cookies: [cookie], origins: [] });
-    assert.equal(sockets[beforeCookies].headers.cookie, 'fixture=secret');
-    assert.equal(sockets[beforeCookies + 1].headers.cookie, undefined);
-    await cookiePage.persistCookies(); assert.deepEqual(savedCookies, [cookie]);
-    await cookiePage.close(); assert(contextClosed);
-    // Credential publication failures still close the browser context.
-    contextClosed = false;
-    const failingPage = await openPublicWebpage({ newContext: async () => routeContext }, null,
-      { saveCookies: async () => { throw new Error('fixture-sensitive-error'); }, wait_ms: 0 });
-    await assert.rejects(failingPage.close(), /^Error: WEB_COOKIE_SAVE_FAILED$/); assert(contextClosed);
     let adultReview = false;
     await assert.rejects(authorizePublicURL('https://onlyfans.com/', { requestDomain: async () => { adultReview = true; } }), /WEB_ADULT_SITE_BLOCKED/);
     assert.equal(adultReview, false);
@@ -488,5 +393,5 @@ try {
   assert(!JSON.stringify(events).includes('public.example.org'));
   const saved = await readFile(owner.path, 'utf8');
   assert(!saved.includes('fixture-admin')); assert(!saved.includes('https://'));
-  console.log('Web approvals: exact-host persistence/revocation, independent-process reads, private administrator commands, expiry/dedup, failure preservation, token/cap checks and guarded notifications, in-gate open/click waits, one-shot POST redirect continuation, approval denial/cancellation/revocation and aggregate wait budgets passed.');
+  console.log('Web approvals: exact-host persistence/revocation, independent-process reads, private administrator commands, expiry/dedup, failure preservation, token/cap checks and guarded notifications, in-gate open/click waits, one-shot GET redirect continuation, approval denial/cancellation/revocation and aggregate wait budgets passed.');
 } finally { await bridge?.close(); await rm(root, { recursive: true, force: true }); }

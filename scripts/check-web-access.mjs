@@ -12,7 +12,6 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { validatePublicURL, downloadPublicResource } from '../lib/public-resource.mjs';
 import { WebSession } from '../lib/web-session.mjs';
-import { WebReader } from '../lib/web-reader.mjs';
 import { CodexAdapter } from '../lib/codex-adapter.mjs';
 import { Files } from '../lib/files.mjs';
 import { Store } from '../lib/store.mjs';
@@ -33,7 +32,6 @@ const httpsStub = mock.method(https, 'get', (url, options, callback) => {
 });
 syncBuiltinESMExports();
 const root = await mkdtemp(join(tmpdir(), 'watch-web-access-'));
-const reader = new WebReader();
 const webSession = new WebSession({ launch: async () => { throw new Error('UNEXPECTED_LAUNCH'); } });
 let adapter;
 try {
@@ -46,80 +44,21 @@ try {
     'http://127.0.0.1/', 'http://2130706433/', 'https://github.com:8443/', 'file:///etc/passwd',
   ]) assert.throws(() => validatePublicURL(url), /WEB_/);
   await assert.rejects(downloadPublicResource('https://blocked.example/', { types: /text/ }), /WEB_DOMAIN_NOT_ALLOWED/);
-  // Cache hits and render entry cannot bypass validation or launch Chromium.
-  reader.cache.set('https://blocked.example/', { at: Date.now(), text: 'cached' });
-  await assert.rejects(reader.read('https://blocked.example/', 0, 1000), /WEB_DOMAIN_NOT_ALLOWED/);
+  // Rendering rejects forbidden origins before allocating a browser.
   assert.throws(() => webSession.openPage('fixture', { url: 'https://blocked.example/' }), /WEB_DOMAIN_NOT_ALLOWED/);
-  assert.equal(reader.browser, undefined); assert.equal(lookups, 0); assert.equal(requests, 0);
+  assert.equal(lookups, 0); assert.equal(requests, 0);
   // A redirect out of the list stops before DNS/socket access to the target.
   await assert.rejects(downloadPublicResource('https://github.com/redirect', { types: /text/ }), /WEB_DOMAIN_NOT_ALLOWED/);
   assert.equal(lookups, 1); assert.equal(requests, 1);
   // Adult domains fail before cache, rendering, DNS or redirected target access.
   const beforeAdult = { lookups, requests };
-  reader.cache.set('https://onlyfans.com/', { at: Date.now(), text: 'cached adult content' });
-  await assert.rejects(reader.read('https://onlyfans.com/', 0, 1000), /WEB_ADULT_SITE_BLOCKED/);
   assert.throws(() => webSession.openPage('fixture', { url: 'https://fansly.com/' }), /WEB_ADULT_SITE_BLOCKED/);
-  assert.equal(reader.browser, undefined);
   assert.deepEqual({ lookups, requests }, beforeAdult);
   redirect = 'https://onlyfans.com/';
   await assert.rejects(downloadPublicResource('https://github.com/redirect', { types: /text/ }), /WEB_ADULT_SITE_BLOCKED/);
   assert.equal(lookups, beforeAdult.lookups + 1); assert.equal(requests, beforeAdult.requests + 1);
   redirect = 'https://blocked.example/redirected';
 
-
-  // Browser interactions reuse checked acquisition, with bounded request bodies,
-  // method-aware redirects, no credential forwarding to a different origin, and
-  // response cookies confined to the browser-only result.
-  const browserCalls = [];
-  mock.method(https, 'request', (url, options, callback) => {
-    const request = new EventEmitter();
-    request.end = body => {
-      browserCalls.push({ url: url.href, method: options.method, headers: { ...options.headers }, body });
-      const response = Readable.from([Buffer.from('browser fixture')]);
-      const form = url.pathname === '/browser-form';
-      response.statusCode = form ? 303 : 200;
-      response.headers = form ? { location: 'https://www.cppreference.com/browser-result' }
-        : { 'content-type': 'text/plain', 'set-cookie': ['fixture=ephemeral; HttpOnly; Secure'], 'content-range': 'bytes 0-14/30', 'accept-ranges': 'bytes' };
-      queueMicrotask(() => callback(response));
-    };
-    return request;
-  });
-  syncBuiltinESMExports();
-  const browserResult = await downloadPublicResource('https://github.com/browser-form', {
-    types: /text/, browserRequest: { method: 'POST', body: Buffer.from('field=value'),
-      headers: { cookie: 'fixture=private', authorization: 'fixture-private', host: 'blocked.example', 'content-type': 'application/x-www-form-urlencoded' } },
-  });
-  assert.equal(browserCalls.length, 2);
-  assert.equal(browserCalls[0].method, 'POST'); assert.equal(browserCalls[0].body.toString(), 'field=value');
-  assert.equal(browserCalls[0].headers.host, undefined);
-  assert.equal(browserCalls[1].method, 'GET'); assert.equal(browserCalls[1].body, undefined);
-  assert.equal(browserCalls[1].headers.cookie, undefined); assert.equal(browserCalls[1].headers.authorization, undefined);
-  assert.equal(browserCalls[1].headers['content-type'], undefined);
-  assert(browserResult.headers['set-cookie'].includes('HttpOnly'));
-  await assert.rejects(downloadPublicResource('https://github.com/browser-form', {
-    types: /text/, browserRequest: { method: 'POST', body: Buffer.alloc(65537) },
-  }), /WEB_REQUEST_NOT_ALLOWED/);
-  assert.equal(browserCalls.length, 2);
-
-  // A selected file can authorize a larger body, but revocation after DNS and
-  // before transport must still prevent submission. Media range headers survive.
-  let uploadChecks = 0;
-  const uploaded = await downloadPublicResource('https://github.com/upload', {
-    types: /text/, browserRequest: { method: 'POST', body: Buffer.alloc(70000), maxBodyBytes: 71000,
-      beforeRequest: async () => { uploadChecks++; } },
-  });
-  assert.equal(uploadChecks, 1); assert.equal(browserCalls.at(-1).body.length, 70000);
-  assert.equal(uploaded.headers['content-range'], 'bytes 0-14/30');
-  assert.equal(uploaded.headers['accept-ranges'], 'bytes');
-  const countBeforeRevoke = browserCalls.length;
-  await assert.rejects(downloadPublicResource('https://github.com/upload', {
-    types: /text/, browserRequest: { method: 'PUT', body: Buffer.alloc(70000), maxBodyBytes: 71000,
-      beforeRequest: async () => { throw new Error('WEB_UPLOAD_REVOKED'); } },
-  }), /WEB_UPLOAD_REVOKED/);
-  assert.equal(browserCalls.length, countBeforeRevoke);
-  await assert.rejects(downloadPublicResource('https://github.com/upload', {
-    types: /text/, browserRequest: { method: 'POST', body: Buffer.alloc(71001), maxBodyBytes: 71000 },
-  }), /WEB_REQUEST_NOT_ALLOWED/);
 
   const plain = Buffer.from('compressed public page '.repeat(100));
   for (const [encoding, compress] of [['identity', bytes => bytes], ['gzip', gzipSync], ['deflate', deflateSync], ['br', brotliCompressSync]]) {
@@ -148,7 +87,6 @@ try {
   fixtureBody = { encoding: 'unknown', bytes: Buffer.from('data') };
   await assert.rejects(downloadPublicResource('https://github.com/encoding', { types: /text/ }), /WEB_ENCODING_UNSUPPORTED/);
   fixtureBody = { encoding: 'br', bytes: brotliCompressSync(plain) };
-  await assert.rejects(downloadPublicResource('https://github.com/budget', { types: /text/, onBytes: () => { throw new Error('WEB_RENDER_RESOURCE_LIMIT'); } }), /WEB_RENDER_RESOURCE_LIMIT/);
 
 
   // Verify the real thread configuration, using a fake native RPC session.
@@ -164,8 +102,8 @@ try {
   assert(!Object.hasOwn(calls[0].params.config, 'tools.web_search'));
   assert.equal(calls[0].params.config.web_search, 'live');
   await session.bridge.close();
-  console.log('Offline web-domain checks passed: pre-network rejection, redirect wall, cache/render gates, native search configuration and bounded HTTP decompression.');
+  console.log('Offline web-domain checks passed: pre-network rejection, redirect wall, render gates, native search configuration and bounded HTTP decompression.');
 } finally {
-  await reader.close(); dnsStub.mock.restore(); httpsStub.mock.restore(); syncBuiltinESMExports();
+  dnsStub.mock.restore(); httpsStub.mock.restore(); syncBuiltinESMExports();
   await rm(root, { recursive: true, force: true });
 }

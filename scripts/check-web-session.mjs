@@ -19,11 +19,11 @@ const web = new WebSession({ eventSocket: '/fixture', watch: hub.watch.bind(hub)
   launch: async () => { launches++; return { isConnected: () => true, close: async () => { browserCloses++; } }; },
   open: async (_browser, url) => {
     opens++;
-    let closed = false;
+    let closed = false, currentURL = url;
     return { listMedia: async () => ({ media: [{ media_id: 'fixture' }] }),
       readMedia: async options => ({ ...options, seconds: 1 }), subtitles: async () => ({ status: 'NOT_LOADED' }),
       upload: async (_id, file) => { await file.assertAccess(); return { selected: true, upload_confirmed: false }; },
-      interact: async options => interactions.push(options), page: { url: () => url ?? 'about:blank' }, close: async () => { if (!closed) pageCloses++; closed = true; },
+      interact: async options => interactions.push(options), navigate: async next => { currentURL = next; }, readText: async (offset, limit) => ({ text: `rendered:${currentURL}`, offset, limit }), page: { url: () => currentURL ?? 'about:blank' }, close: async () => { if (!closed) pageCloses++; closed = true; },
       snapshot: async options => { assert(!closed); return { url, ...options, image: Buffer.from('fixture') }; } };
   },
 });
@@ -63,6 +63,10 @@ assert.equal((await web.readMedia('one', { media_id: 'fixture' })).status, 'load
 assert.equal(web.turn.page, retainedPage); assert.equal(pageCloses, 0); assert.equal(opens, 1);
 retainedPage.readMedia = normalReadMedia;
 assert.equal((await web.readMedia('one', { media_id: 'fixture', capture: false })).seconds, 1);
+retainedPage.readMedia = async () => { throw new Error('WEB_MEDIA_ENCRYPTED'); };
+await assert.rejects(web.readMedia('one', { media_id: 'fixture' }), /WEB_MEDIA_ENCRYPTED/);
+assert.equal(web.turn.page, retainedPage); assert.equal(pageCloses, 0);
+retainedPage.readMedia = normalReadMedia;
 // A long media wait has its own larger operation budget, retaining one page.
 mock.timers.enable({ apis: ['setTimeout'] });
 try {
@@ -84,7 +88,9 @@ await web.snapshot('one');
 assert.throws(() => web.openPage('one', { url: 'https://127.0.0.1/' }), /WEB_/);
 assert.equal(pageCloses, 0);
 await web.openPage('one', { url: 'https://github.com/b' });
-assert.equal(launches, 1); assert.equal(opens, 2); assert.equal(pageCloses, 1);
+assert.equal(launches, 1); assert.equal(opens, 1); assert.equal(pageCloses, 0);
+assert.equal((await web.readPage('one', { url: 'https://github.com/b', offset: 2, limit: 1000 })).text, 'rendered:https://github.com/b');
+assert.equal(opens, 1);
 await web.closePage('one'); await web.closePage('one');
 assert.equal(browserCloses, 1);
 await web.openPage('one');
@@ -193,7 +199,7 @@ await assert.rejects(failedSave.close(), /WEB_COOKIE_SAVE_FAILED/);
 assert(failedBrowserClosed); assert(failedSubscriptionClosed); assert.equal(failedSave.turn, null);
 
 const tools = new Map();
-registerWebTools((name, description, schema, action) => tools.set(name, { description, schema: z.object(schema), action }), {}, {
+registerWebTools((name, description, schema, action) => tools.set(name, { description, schema: z.object(schema), action }), {
   scope: 'group:fixture', store: { root: '/fixture', read: async () => ({ allowed: true, collection: true }) },
   stageImages: {}, webSession: {},
 });
@@ -214,16 +220,18 @@ assert(!tools.get('screenshot_webpage').schema.safeParse({ turn_id: '00000000-00
 // publishing pixels acquired while collection is revoked.
 let permitted = true, saved = 0, revokeLoading = false;
 const endpoints = new Map();
-registerWebTools((name, _description, _schema, action) => endpoints.set(name, action), {}, {
+registerWebTools((name, _description, _schema, action) => endpoints.set(name, action), {
   scope: 'group:fixture', store: { root: '/fixture', read: async () => ({ allowed: permitted }) },
   stageImages: { ensure: async () => {}, save: async () => { saved++; return { mimeType: 'image/jpeg', asset_id: 'fixture' }; } },
-  webSession: { snapshot: async () => { permitted = false; return { image: Buffer.from('fixture'), url: 'https://github.com/' }; },
+  webSession: { readPage: async () => { permitted = false; return { text: 'private rendered evidence' }; }, snapshot: async () => { permitted = false; return { image: Buffer.from('fixture'), url: 'https://github.com/' }; },
     readMedia: async (_turnId, options) => { assert.equal(options.wait_ms, 60000); if (revokeLoading) permitted = false;
       return { status: 'loading', frame_available: false, media_id: 'fixture', url: 'https://github.com/' }; } },
 });
 await assert.rejects(endpoints.get('screenshot_webpage')({ turn_id: 'fixture' }), /GROUP_MESSAGES_DISABLED/);
 assert.equal(permitted, false);
 assert.equal(saved, 0);
+permitted = true;
+await assert.rejects(endpoints.get('read_webpage')({ turn_id: 'fixture', url: 'https://github.com/' }), /GROUP_MESSAGES_DISABLED/);
 permitted = true;
 const loadingStreams = await endpoints.get('read_webpage_media')({ turn_id: 'fixture', capture: true, wait_ms: 60000 });
 assert.equal(loadingStreams.length, 1);
@@ -514,18 +522,14 @@ const target = { evaluate: async () => !chooserMode, setInputFiles: async payloa
 const uploads = new WebUploads(page, { resolve: async id => { if (id === 'stale') throw new Error('WEB_DOM_STALE'); return target; } });
 assert.equal((await uploads.select('input', file, 0)).upload_confirmed, false);
 assert(chosen.buffer.equals(file.bytes)); assert.equal(chosen.name, 'fixture.bin'); assert(!('path' in chosen));
-const body = Buffer.concat([Buffer.from('multipart head'), file.bytes, Buffer.from('multipart tail')]);
-const grant = await uploads.request(body); assert(grant.maxBodyBytes >= body.length); assert(fileChecks >= 4);
-assert.deepEqual(await uploads.request(Buffer.alloc(80000, 66)), {});
 fileAllowed = false;
-await assert.rejects(grant.beforeRequest(), /FILE_CHANGED/);
 await assert.rejects(uploads.select('input', file), /FILE_CHANGED/);
 fileAllowed = true; chooserMode = true;
 await uploads.select('button', file, 0); assert.equal(page.listenerCount('filechooser'), 0);
 await assert.rejects(uploads.select('stale', file), /WEB_DOM_STALE/);
-uploads.close(); assert.deepEqual(await uploads.request(body), {});
+
 if (mediaDocumentBefore === undefined) delete globalThis.document; else globalThis.document = mediaDocumentBefore;
-console.log('Web media/upload: discovery, frames, text tracks, seeking, stale/DRM/range errors, file chooser, byte grants and live rechecks passed.');
+console.log('Web media/upload: discovery, frames, text tracks, seeking, stale/DRM/range errors, file chooser and live rechecks passed.');
 }
 
 // Rendering normalization must not erase non-WEB acquisition/tool codes.
@@ -567,7 +571,7 @@ for (const original of [new Error('IMAGE_TOO_LARGE'),
     });
     renderer = await openPublicWebpage({ newContext: async options => {
       assert.deepEqual(options.storageState.cookies, [cookie]); return context;
-    } }, undefined, { wait_ms: 0, cookies: [cookie], loadCookies: () => jar.load(), saveCookies: (next, previous) => jar.save(next, previous) });
+    } }, undefined, { proxyFactory: async () => ({ options: {}, check() {}, failures: new Map(), close: async () => {} }), wait_ms: 0, cookies: [cookie], loadCookies: () => jar.load(), saveCookies: (next, previous) => jar.save(next, previous) });
     const renewed = { ...cookie, value: 'new' };
     await jar.save([renewed], [cookie]);
     await renderer.syncCookies();

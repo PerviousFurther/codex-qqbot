@@ -62,7 +62,7 @@ for (const group of [false, true]) for (const replies of [false, true]) {
 }
 
 // Exercise actual mixed-media and custom failure handlers through the endpoint.
-registerWebTools(toolRegistrar(server, toolPolicy()), {}, {
+registerWebTools(toolRegistrar(server, toolPolicy()), {
   scope: 'group:fixture', store: { root: '/fixture', read: async () => ({ allowed: true }) },
   webSession: {
     readMedia: async () => ({ image: image.bytes, seconds: 1, capture: 'video_element', url: 'https://github.com/fixture' }),
