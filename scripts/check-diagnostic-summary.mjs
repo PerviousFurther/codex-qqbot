@@ -75,3 +75,34 @@ assert(appendix.includes('cardCandidates'));
 assert(appendix.includes('cardSensitive'));
 assert(!/https?:|PRIVATE_TITLE/.test(appendix));
 console.log('Retained card diagnostic metadata: readability and private-data exclusion passed.');
+
+// Persist and export only protocol metadata from simulated SnowLuma failures.
+diagnostics.record('group:api-fixture', 'group_push_failed', {
+  requestId: 'api-fixture', reason: 'QQ_PUSH_FAILED', httpStatus: 200, bizCode: 100,
+  transportStage: 'submit', transportCode: 'API_ERROR', transportAction: 'send_group_msg',
+  platformReason: 'SEND_REJECTED', platformCode: 120,
+  wording: 'PRIVATE_WORDING', message: 'PRIVATE_MESSAGE', body: 'PRIVATE_BODY',
+});
+const { scopeId } = await import('../lib/policy.mjs');
+const apiEvent = diagnostics.read('group:api-fixture').latest.group_push_failed;
+assert.equal(apiEvent.bizCode, 100); assert.equal(apiEvent.httpStatus, 200);
+assert.equal(apiEvent.platformCode, 120); assert.equal(apiEvent.platformReason, 'SEND_REJECTED');
+let persisted;
+diagnosticStore.write = async (_path, data) => { persisted = structuredClone(data); };
+await diagnostics.flush();
+const restored = new Diagnostics({ root: '/unused-fixture', read: async () => persisted });
+await restored.start();
+assert.deepEqual(restored.read('group:api-fixture').latest.group_push_failed, apiEvent);
+const apiReport = diagnosticFile({ title: 'Fixture', detail: '', data: diagnostics.data[scopeId('group:api-fixture')] }).text;
+for (const field of ['"bizCode":100', '"httpStatus":200', '"transportAction":"send_group_msg"',
+  '"transportCode":"API_ERROR"', '"platformReason":"SEND_REJECTED"', '"platformCode":120']) assert(apiReport.includes(field));
+assert(!apiReport.includes('PRIVATE_'));
+const apiSummary = diagnosticSummary({ events: [{ ...apiEvent, scope: groupScope }], currentScope: scope });
+assert(apiSummary.includes('HTTP：200')); assert(apiSummary.includes('错误码：100'));
+assert(apiSummary.includes('底层结果码：120')); assert(apiSummary.includes('QQ 发送返回拒绝结果'));
+const hostile = diagnosticFile({ title: 'Fixture', detail: '', data: { events: [event('39:00', 'group_push_failed', {
+  transportAction: 'PRIVATE_ACTION', platformReason: 'PRIVATE_REASON', platformCode: 9007199254740991,
+})] } }).text;
+assert(!/PRIVATE_|9007199254740991/.test(hostile));
+clearTimeout(diagnostics.timer);
+console.log('Simulated SnowLuma API metadata: persistence, export and unknown-field exclusion passed.');

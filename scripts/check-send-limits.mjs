@@ -161,6 +161,70 @@ for (const scope of ['group', 'c2c']) {
 }
 assert.equal(transport.client.requestTimeoutMs, 30000);
 
+// Valid HTTP responses can still contain a SnowLuma API failure. Exercise the
+// real SDK decoder, application delivery and group diagnostic consumers.
+for (const wording of [
+  'send group message rejected: result=120 err=PRIVATE_TEXT https://private.invalid/?access_token=secret',
+  'send group message failed: no response',
+  'PRIVATE_TEXT /private/path access_token=secret',
+]) {
+  let attempts = 0;
+  const rejected = new SnowLumaTransport({ account: '123456', url: 'http://snowluma:3000/', token: 'fixture',
+    fetch: async () => {
+      attempts++;
+      return new Response(JSON.stringify({ status: 'failed', retcode: 100, wording,
+        message: 'PRIVATE_MESSAGE', data: { secret: 'PRIVATE_DATA' } }));
+    } });
+  const diag = new DeliveryDiagnostics();
+  const events = [];
+  let saved = { allowed: true, listen: true, engage: true, openid: 'sl~123456~654321' };
+  const delivery = new ChatDelivery({ transport: rejected.send.bind(rejected), diagnostics: diag,
+    assertCanContinue: async () => {} });
+  const series = new GroupReplies({ id: 'fixture', scope: 'group:fixture', kind: 'chat', requestId: 'api-failure',
+    isActive: () => true, stopReason: () => '', groups: {
+      read: async () => saved, update: async (_id, change) => { await change(saved); return saved; },
+    }, send: (id, text, options) => delivery.send(`group:${id}`, { text }, options),
+    diagnose: error => diag.format('群消息发送失败', error), errorDetails: error => diag.errorDetails(error),
+    onState: (stage, details) => events.push({ stage, ...details }),
+  });
+  await assert.rejects(series.sendPart('fixture'), /QQ_PUSH_FAILED/);
+  const failure = events.find(item => item.stage === 'group_push_failed');
+  assert.equal(failure.httpStatus, 200); assert.equal(failure.bizCode, 100);
+  assert.equal(failure.transportAction, 'send_group_msg');
+  assert.equal(failure.transportStage, 'submit'); assert.equal(failure.transportCode, 'API_ERROR');
+  assert.equal(failure.platformReason, wording.includes('rejected:') ? 'SEND_REJECTED'
+    : wording.endsWith('no response') ? 'NO_RESPONSE' : 'UNKNOWN');
+  assert.equal(failure.platformCode, wording.includes('rejected:') ? 120 : undefined);
+  assert(saved.pushError.includes('HTTP：200')); assert(saved.pushError.includes('错误码：100'));
+  assert(saved.pushError.includes('平台原因：')); assert(!saved.pushError.includes('超时'));
+  assert(!/PRIVATE_|private\.invalid|access_token|\/private\//.test(JSON.stringify({ events, saved })));
+  await assert.rejects(series.sendPart('do not retry'), /GROUP_REPLY_SERIES_STOPPED/);
+  assert.equal(attempts, 1);
+}
+
+// The same metadata applies to private sends, interactions and streamed-upload
+// rejection, where no final publication has been dispatched.
+for (const content of [{ text: 'fixture' }, { interaction: { type: 'poke', sender: 654321 } },
+  { media: { type: 'image', bytes: Buffer.from('GIF89a') } }]) {
+  let action;
+  const rejected = new SnowLumaTransport({ account: '123456', url: 'http://snowluma:3000/', token: 'fixture',
+    fetch: async (_url, init) => {
+      action = JSON.parse(init.body).action;
+      return new Response(JSON.stringify({ status: 'failed', retcode: 100, data: null, wording: 'PRIVATE_UNKNOWN' }) + '\n');
+    } });
+  await assert.rejects(rejected.send({ scope: 'c2c', targetId: 'sl~123456~654321' }, content, guards), error => {
+    const details = new DeliveryDiagnostics().errorDetails(error);
+    assert.equal(error.message, 'SNOWLUMA_API_REJECTED');
+    assert.equal(details.httpStatus, 200); assert.equal(details.bizCode, 100);
+    assert.equal(details.transportAction, action);
+    assert.equal(details.transportStage, content.media ? 'upload' : 'submit');
+    assert.equal(details.platformReason, 'UNKNOWN');
+    assert.equal(deliveryFailure(error).kind, 'failed');
+    assert(!JSON.stringify(details).includes('PRIVATE_UNKNOWN'));
+    return true;
+  });
+}
+
 await transport.send({scope:'group',targetId:'sl~123456~777777'}, {interaction:{type:'poke',sender:654321}}, guards);
 assert.deepEqual(calls.at(-1), {action:'group_poke',params:{group_id:777777,user_id:654321}});
 await transport.send({scope:'c2c',targetId:'sl~123456~654321'}, {interaction:{type:'poke',sender:654321}}, guards);
@@ -188,6 +252,7 @@ for (const action of ['upload_file_stream', 'send_group_msg']) {
   const details = new DeliveryDiagnostics().errorDetails(failure);
   assert.equal(details.transportStage, action === 'send_group_msg' ? 'submit' : 'upload');
   assert.equal(details.transportCode, 'TIMEOUT');
+  assert(!Object.hasOwn(details, 'httpStatus')); // A prior upload's HTTP 200 is not this request's response.
   const trace = calls.slice(begin).map(item => item.action);
   assert.equal(trace.filter(item => item === action).length, 1);
   if (action === 'upload_file_stream') assert(!trace.includes('send_group_msg'));

@@ -538,6 +538,15 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
       const failure = c.debug.read(groupScope).latest.group_push_failed;
       assert.equal(failure.delivery, 'uncertain'); assert.equal(failure.transportStage, 'submit');
       assert.equal(failure.transportCode, 'TIMEOUT');
+      c.createGroupReplies({}).onState('group_push_failed', { scope: groupScope, requestId: 'synthetic-api-error',
+        reason: 'QQ_PUSH_FAILED', kind: 'chat', httpStatus: 200, bizCode: 100, transportStage: 'submit',
+        transportCode: 'API_ERROR', transportAction: 'send_group_msg', platformReason: 'SEND_REJECTED', platformCode: 120,
+        wording: 'PRIVATE_WORDING' });
+      await Promise.allSettled([...channel.pending]);
+      const apiFailure = c.debug.read(groupScope).latest.group_push_failed;
+      assert.equal(apiFailure.httpStatus, 200); assert.equal(apiFailure.bizCode, 100);
+      assert.equal(apiFailure.transportAction, 'send_group_msg'); assert.equal(apiFailure.platformReason, 'SEND_REJECTED');
+      assert.equal(apiFailure.platformCode, 120); assert(!JSON.stringify(apiFailure).includes('PRIVATE_WORDING'));
       await Promise.allSettled([...channel.pending]);
       const {token}=await channel.drain.command({action:'begin'});
       assert.equal((await channel.drain.command({action:'seal',token})).status,'sealed');
