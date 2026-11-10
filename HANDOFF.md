@@ -1,5 +1,11 @@
 # Current handoff
 
+## Whole-batch attention and optional participation (2026-11-10; deployment pending)
+
+Base instructions now ask the model to consider every supplied QQ message, its speaker and its relation to the conversation before choosing what merits a response, rather than allowing the last message to eclipse earlier questions. Participation explicitly includes available memes/images and message interactions; ordinary code/file/number help is optional. Internal orchestration is described only as calling provided tools. Tool capabilities, backend permissions and delivery behavior are unchanged.
+
+Validation: the offline Codex lifecycle checkpoint, base-instruction import and whitespace checks passed. No model, QQ or browser call, runtime mutation or restart was performed; model attention and expression remain operator-validated after deployment. The user deploys from `/home/YUE___/llm-bot` with `docker compose up -d --build bot --no-deps`, preserving volumes, notes, credentials, settings and stopped tasks.
+
 ## Proactive memory and independent judgment (2026-11-10; deployment pending)
 
 The shared-memory guide is shortened from 318 to 213 English words. It encourages selective notes without reminders for lasting points, meaningful corrections and supported lessons from mistakes or deception, including what to check next time. Lessons remain revisable evidence rather than permanent labels about people. Shared-note privacy and authorization boundaries remain in place; no stored notes or seeded guide files are rewritten. Base instructions remove duplicated memory guidance and distinguish bot administrators from QQ group administrators/owners in one sentence. Reply guidance encourages evidence-based judgment instead of deference to status, insistence or flattery, while avoiding reflexive disagreement.
