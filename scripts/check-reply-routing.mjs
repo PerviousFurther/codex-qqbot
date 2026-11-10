@@ -149,12 +149,12 @@ try {
   await controller.replyContacts.observe(privateMessage('person'));
   await controller.replyContacts.remove('c2c:person');
   await assert.rejects(routing.send(privateAlias('person'), 'no'), /REPLY_TARGET_NOT_ALLOWED/);
-  await controller.replyContacts.observe(privateMessage('person', 'Recipient'));
+  await controller.replyContacts.observe(privateMessage('sl~123456~777777', 'Recipient'));
   const targets = await controller.taskControls.targets('c2c:operator');
-  assert(targets.some(target => target.scope === 'c2c:person'));
-  await controller.taskControls.handle('c2c:operator', `/stop ${scopeId('c2c:person')}`);
-  assert.equal((await controller.replyContacts.get('c2c:person')).blocked, true);
-  await controller.chatRecords.clear('c2c:person'); assert.equal(await controller.replyContacts.get('c2c:person'), undefined);
+  assert(targets.some(target => target.scope === 'c2c:sl~123456~777777'));
+  await controller.taskControls.handle('c2c:operator', '/stop qq:777777');
+  assert.equal((await controller.replyContacts.get('c2c:sl~123456~777777')).blocked, true);
+  await controller.chatRecords.clear('c2c:sl~123456~777777'); assert.equal(await controller.replyContacts.get('c2c:sl~123456~777777'), undefined);
   let foregroundCalls = 0; controller.requests.enqueue = async () => { foregroundCalls++; };
   await controller.messages.handle(privateMessage('new-person', 'New'), async () => {});
   assert.equal(foregroundCalls, 1); assert.equal((await controller.replyContacts.get('c2c:new-person')).name, 'New');

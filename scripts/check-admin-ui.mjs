@@ -1,4 +1,5 @@
-import { CommandReferences } from '../lib/command-references.mjs';
+import { GroupCommands } from '../lib/group-commands.mjs';
+import { TaskControls } from '../lib/task-controls.mjs';
 // Offline operator-interface checks: temporary settings, fake model catalogue,
 // fake QQ API and no model inference, browser, login or real message submission.
 import assert from 'node:assert/strict';
@@ -75,69 +76,49 @@ try {
       assert(!/^\/debug\s|^\/group (?:platform|refresh)\s|^\/settings more$/.test(button.command), command);
     }
   }
-  // Object references preserve named operations and bind IDs to a scope/list.
-  let clock = 1000;
-  const references = new CommandReferences(store, () => clock);
-  const sharingButtons = { rows: [[{ label: '群聊', command: '/sharing group:777777' },
-    { label: '私聊', command: '/sharing qq:777777 interval', enter: false,
-      input: { label: '分钟', example: '60' } }]] };
-  assert.deepEqual(await references.prepare(scope, sharingButtons), sharingButtons);
-  assert.equal((await references.resolve(scope, '/sharing qq:777777 interval 30')).text, '/sharing qq:777777 interval 30');
-  assert.equal((await references.resolve(scope, '/sharing #24')).text, '/sharing #24');
+  // Menu object IDs/tokens stay literal; only group target positions change.
+  const groupCommands = new GroupCommands();
+  const file = 'd'.repeat(32), token = 'e'.repeat(24);
+  const nativeControls = { rows: [[
+    { label: '文件', command: `/files current view ${file}` },
+    { label: '确认', command: `/contents confirm ${token}` },
+    { label: '分享', command: '/sharing qq:777777 interval', enter: false,
+      input: { label: '分钟', example: '60' } },
+  ]] };
+  assert.deepEqual(await groupCommands.prepare(nativeControls), nativeControls);
+  const repeated = new GroupCommands();
+  assert.deepEqual(await repeated.prepare(nativeControls), nativeControls);
   for (const menu of menus.values()) {
-    const projected = await references.prepare(scope, menu.buttons);
-    assert.deepEqual(await references.prepare(scope, menu.buttons), projected);
-    for (const [index, item] of projected.rows.flat().entries()) {
-      const original = menu.buttons.rows.flat()[index];
-      assert.equal(item.command.split(' ')[0], original.command.split(' ')[0]);
-      assert(!/\b[a-f0-9]{16,64}\b/i.test(item.command));
-      assert.equal((await references.resolve(scope, item.command)).text, original.command);
-      if (item.enter === false) {
-        const prefix = item.editCommand ?? item.command.trim();
-        assert.equal((await references.resolve(scope, prefix + ' 42')).text,
-          `${original.editCommand ?? original.command.trim()} 42`);
-        assert(commandInstructions({ rows: [[item]] }).includes(item.input.example));
-      }
-      if (item.command.includes('#')) assert((await references.resolve('c2c:other', item.command)).error);
+    assert.deepEqual(await groupCommands.prepare(menu.buttons), menu.buttons);
+    assert(!commandInstructions(menu.buttons).includes('#编号'));
+    for (const item of menu.buttons.rows.flat()) {
+      assert.equal((await groupCommands.resolve(item.command)).text, item.command);
+      if (item.enter === false) assert(commandInstructions({ rows: [[item]] }).includes(item.input.example));
     }
   }
-  const file = 'd'.repeat(32);
-  const fileControls = { rows: [[{ label: '查看', command: `/files current view ${file}` },
-    { label: '删除', command: `/files current delete ${file}` }]] };
-  const fileMenu = await references.prepare(scope, fileControls);
-  const ref = fileMenu.rows[0][0].command.split(' ').at(-1);
-  assert.equal(fileMenu.rows[0][1].command, `/files current delete ${ref}`);
-  assert((await references.resolve(scope, `/files shared view ${ref}`)).error);
-  assert((await references.resolve(scope, `/media current received open ${ref}`)).error);
-  const numeric = { label: '数值', command: `/group schedule ${id} count 10`, enter: false,
-    editCommand: `/group schedule ${id} count`, input: { label: '条数', example: '10' } };
-  const numericMenu = await references.prepare(scope, { rows: [[numeric]] });
-  const updatedNumeric = { ...numeric, command: numeric.editCommand + ' 20', input: { ...numeric.input, example: '20' } };
-  assert.equal((await references.prepare(scope, { rows: [[updatedNumeric]] })).rows[0][0].editCommand, numericMenu.rows[0][0].editCommand);
-  assert.equal((await references.resolve(scope, numericMenu.rows[0][0].editCommand + ' 30')).text, numeric.editCommand + ' 30');
-  // Free-form values resembling references or hashes are never substituted.
   const literal = `/group remark ${id} #999999 ${file}`;
-  assert.equal((await references.resolve(scope, literal)).text, literal);
-  const token = 'e'.repeat(24);
-  const pending = await references.prepare(scope, { rows: [[{ label: '确认', command: `/contents confirm ${token}` }]] });
-  const chosen = pending.rows[0][0].command;
-  assert.equal((await references.resolve(scope, chosen)).text, `/contents confirm ${token}`);
-  assert(!JSON.stringify(await store.read(references.path)).includes(token));
-  const restarted = new CommandReferences(store, () => clock);
-  assert((await restarted.resolve(scope, chosen)).error);
-  assert.deepEqual(await restarted.prepare(scope, fileControls), fileMenu);
-  assert.equal((await restarted.resolve(scope, fileMenu.rows[0][0].command)).text, fileControls.rows[0][0].command);
-  clock += 600001;
-  assert.equal((await references.resolve(scope, fileMenu.rows[0][0].command)).text, fileControls.rows[0][0].command);
-  assert((await references.resolve(scope, chosen)).error);
-  const deniedMenu = await controller.commandReferences.prepare(groupScope, { rows: [[
-    { label: '允许回复', command: `/group allow ${id}` },
-  ]] });
-  assert.equal(await render(deniedMenu.rows[0][0].command, { scope: groupScope, admin: false, private: false }),
-    undefined);
-  const invalidReference = await render('/files current view #999999');
-  assert(invalidReference.includes('不存在'));
-  assert((await render('/action 1')).text.includes('未识别'));
+  assert.equal((await groupCommands.resolve(literal)).text, literal);
+  assert.equal(await render(`/group allow ${id}`, { scope: groupScope, admin: false, private: false }), undefined);
+  const malformedFileCommand = await render('/files current view invalid');
+  assert(malformedFileCommand.text.includes('请从文件与笔记页面选择操作'));
+  const stopped = [], adminScope = 'c2c:sl~123456~654321';
+  const tasks = new TaskControls({ groups: { records: async () => [
+    { id: 'group-id', openid: 'sl~123456~777777', name: 'Group' },
+  ] }, contacts: { records: async () => [
+    { id: 'private-id', openid: 'sl~123456~777777', name: 'Person' },
+    { id: 'legacy-id', openid: 'legacy-openid', name: 'Old' },
+  ] }, lane: () => ({}), stop: async target => stopped.push(target) });
+  const stopMenu = await tasks.handle(adminScope, '/stop');
+  const stopCommands = stopMenu.buttons.rows.flat().map(item => item.command);
+  assert(stopCommands.includes('/stop qq:777777')); assert(stopCommands.includes('/stop group:777777'));
+  assert(!stopCommands.some(command => command.includes('#') || command.includes('legacy-id')));
+  await tasks.handle(adminScope, '/stop qq:000777777');
+  await assert.rejects(tasks.handle(adminScope, '/stop qq:999999'), /CONVERSATION_NOT_ALLOWED/);
+  assert.deepEqual(stopped, []);
+  await tasks.handle(adminScope, '/stop qq:777777');
+  await tasks.handle(adminScope, '/stop group:777777');
+  await tasks.handle(adminScope, '/stop current');
+  assert.deepEqual(stopped, ['c2c:sl~123456~777777', 'group:sl~123456~777777', adminScope]);
   const homeButtons = menus.get('/settings').buttons.rows.flat();
   assert.equal(homeButtons.filter(button => button.command === '/debug').length, 0);
   assert(homeButtons.some(button => button.command === '/settings display'));

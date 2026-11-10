@@ -125,7 +125,7 @@ try {
       assert.equal((await scheduler().records())[scopeId('c2c:sl~123456~777777')].minutes, 23);
       assert.equal((await scheduler().records())[group.id], undefined);
       const beforeInvalid = await scheduler().records();
-      for (const command of ['/sharing #24 on', `/sharing ${group.id} on`, '/sharing qq:000777777 on'])
+      for (const command of ['/sharing invalid on', '/sharing qq:000777777 on'])
         await scheduler().handle(admin, command);
       await assert.rejects(scheduler().handle(admin, '/sharing qq:999999 on'), /CONVERSATION_NOT_ALLOWED/);
       assert.deepEqual(await scheduler().records(), beforeInvalid);
@@ -446,19 +446,19 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
       assert((await c.groupSettings.menu()).text.includes('刷新失败'));
       assert.equal(await c.groupAccess.read(scopeId('group:sl~123456~999999')), null);
       client.getGroupList = getGroups;
-      const numbered = await c.commandReferences.prepare('c2c:sl~123456~654321', {
+      const numbered = await c.groupCommands.prepare( {
         rows: [[{ label: '查看本群', command: `/group view ${group.id}` }]] });
       const selection = numbered.rows[0][0].command;
       assert.equal(selection, '/group view 777777');
       const fileCommand = `/files ${group.id} view ${'f'.repeat(32)}`;
-      const fileControls = await c.commandReferences.prepare('c2c:sl~123456~654321', { rows: [[{ label: '群文件', command: fileCommand }]] });
+      const fileControls = await c.groupCommands.prepare( { rows: [[{ label: '群文件', command: fileCommand }]] });
       const fileReference = fileControls.rows[0][0].command;
-      assert(/^\/files 777777 view #[1-9]\d*$/.test(fileReference));
-      assert.equal((await c.commandReferences.resolve('c2c:sl~123456~654321', fileReference)).text, fileCommand);
-      assert((await c.commandReferences.resolve('c2c:sl~123456~654321', fileReference.replace('777777', '888888'))).error);
+      assert.equal(fileReference, `/files 777777 view ${'f'.repeat(32)}`);
+      assert.equal((await c.groupCommands.resolve( fileReference)).text, fileCommand);
+      assert((await c.groupCommands.resolve( fileReference.replace('777777', '888888'))).error);
 
-      assert.equal((await c.commandReferences.resolve('c2c:sl~123456~654321', '/group allow 777777')).text, `/group allow ${group.id}`);
-      assert((await c.commandReferences.resolve('c2c:sl~123456~654321', '/group view 999999')).error);
+      assert.equal((await c.groupCommands.resolve( '/group allow 777777')).text, `/group allow ${group.id}`);
+      assert((await c.groupCommands.resolve( '/group view 999999')).error);
       const beforeSelection = delivered.length;
       await channel.receive({ ...event, message_id: menuId++, message: [{ type: 'text', data: { text: selection } }] });
       const selectionReplies = delivered.slice(beforeSelection);
@@ -474,7 +474,7 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
       const beforeDenied = delivered.length;
       const pendingBeforeCommands = (await c.groupContext.batchStatus('group:sl~123456~777777')).pendingCount;
       const taskBlockedBeforeCommands = (await c.groupAccess.read(group.id)).taskBlocked;
-      for (const text of ['/help', '/settings', '/unknown-fixture', '/files current view #999999', '/stop', '切换模型']) {
+      for (const text of ['/help', '/settings', '/unknown-fixture', '/files current view invalid', '/stop', '切换模型']) {
         const messageId = menuId++;
         await channel.receive({ ...event, message_type: 'group', group_id: 777777, message_id: messageId,
           user_id: messageId % 2 ? 654321 : 999999,
@@ -489,7 +489,7 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
       // Ordinary private recipients receive the original text in the model
       // queue, with no command UI, reference lookup or sharing mutation.
       const privateBefore = queued.length;
-      for (const text of ['/help', '/settings', '/unknown-fixture', '/files current view #999999', '/context-sharing on', '切换模型']) {
+      for (const text of ['/help', '/settings', '/unknown-fixture', '/files current view invalid', '/context-sharing on', '切换模型']) {
         await channel.receive({ ...event, user_id: 999999, message_id: menuId++, message: [{ type: 'text', data: { text } }] });
         assert.equal(queued.at(-1).text, text); assert.equal(queued.at(-1).who.admin, false);
       }
