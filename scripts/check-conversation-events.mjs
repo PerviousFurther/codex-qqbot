@@ -13,6 +13,7 @@ import { Store } from '../lib/store.mjs';
 import { VideoController } from '../lib/controller.mjs';
 import { scopeId } from '../lib/policy.mjs';
 import { registerEventTools } from '../lib/tools/events.mjs';
+import '../lib/mcp-codecs.mjs';
 import { toolPolicy, toolApprovals } from '../lib/tool-policy.mjs';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -116,6 +117,27 @@ try {
   inbox.add('large', 'message', async () => ({ text: 'x'.repeat(24000) }));
   const blocks = await registered.get('check_pending_events')({ turn_id: token });
   assert.equal(blocks[0].single().events[0].data.text.length, 24000);
+  // Initial and mid-turn messages share one readable representation; receipts
+  // and metadata remain in the event owner, without a second JSON body copy.
+  const messageContent = { type: 'record', messageId: 'readable-event', components: [
+    { type: 'text', text: '  event body\nsecond line  ' },
+    { type: 'image', id: 'attachment-event', imageId: 'image-event' },
+    { type: 'record_ref', messageId: 'quoted-event', relation: 'quote' },
+  ] };
+  for (const kind of ['message', 'group_batch']) {
+    inbox.add(`readable-${kind}`, kind, async () => kind === 'message'
+      ? { messageId: messageContent.messageId, messageContent }
+      : { revision: 7, messages: [{ message: messageContent }] });
+    const output = await registered.get(kind === 'message' ? 'check_pending_events' : 'wait_reply')({ turn_id: token });
+    assert.equal(output.length, 2);
+    assert(!JSON.stringify(output[0].single()).includes('event body'));
+    const text = output[1].to('mcp.content').single()[0].text;
+    assert(text.includes('  event body\nsecond line  '));
+    assert(text.includes('attachment://attachment-event | image_id=image-event'));
+    assert(text.includes('record_ref | quoted-event | quote'));
+    assert(!text.includes('"components"'));
+    assert(!inbox.pending.size);
+  }
   assert.equal((await callReplyBridge(bridge.path, { action: 'wait_reply', turn_id: token, timeout_seconds: 301 })).code, 'EVENT_WAIT_TIMEOUT_INVALID');
   const socketTimeout = Socket.prototype.setTimeout; const socketBudgets = [];
   Socket.prototype.setTimeout = function(ms, ...args) { socketBudgets.push(ms); return socketTimeout.call(this, ms, ...args); };
@@ -179,13 +201,16 @@ try {
   adapter.sessions.set('c2c:rpc', session);
   const abort = new AbortController(); const toolUpdates = []; const toolDiagnostics = [];
   let ended = false;
-  const adapterTurn = adapter.runTurn({ scope: 'c2c:rpc', text: 'offline', signal: abort.signal,
+  const adapterTurn = adapter.runTurn({ scope: 'c2c:rpc', text: 'unused raw fallback', messageContent, signal: abort.signal,
     onUpdate: event => toolUpdates.push(event), onDiagnostic: (stage, details) => toolDiagnostics.push({ stage, ...details }),
     onTurnEnd: () => { ended = true; },
     onEvents: async () => ({ ok: true, events: [{ kind: 'fixture' }] }) });
   await until(() => session.turn?.id);
   assert.equal((await callReplyBridge(bridge.path, { action: 'check_pending_events', turn_id: bridge.active.id })).events[0].kind, 'fixture');
   assert(turnCalls[0].params.input[0].text.includes('Current-turn event channel:'));
+  assert(turnCalls[0].params.input[0].text.startsWith('[Message | readable-event]\n  event body\nsecond line  '));
+  assert(!turnCalls[0].params.input[0].text.includes('unused raw fallback'));
+  assert(!turnCalls[0].params.input[0].text.includes('"components"'));
   assert.deepEqual(turnCalls[0].params.outputSchema.required, ['sharedState']);
   assert.deepEqual(Object.keys(turnCalls[0].params.outputSchema.properties), ['sharedState']);
   const toolEvent = (method, item, threadId = 'rpc-thread') => turnRpc.emit('notification', { method, params: { threadId, item } });

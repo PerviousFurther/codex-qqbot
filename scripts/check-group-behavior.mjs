@@ -590,8 +590,9 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
   assert.equal((await context.snapshot(configurableScope, { batch: true, contextMinutes: 0 })).messages.length, 40);
   const unlimited = await context.snapshot(configurableScope, { batch: true, contextMinutes: 0, contextMessages: 0 });
   assert.equal(unlimited.messages.length, 45);
-  const modelInput = JSON.parse(agentInput({ text: '', groupContext: unlimited }));
-  assert.equal(modelInput.components[0].components.length, 45);
+  const modelInput = agentInput({ text: '', groupContext: unlimited });
+  assert.equal(modelInput.split('\n[/Message]').length - 1, 45);
+  for (const row of unlimited.messages) assert(modelInput.includes(row.message.messageId));
   assert(JSON.stringify(unlimited.messages).length > 12000);
   assert.equal((await context.snapshot(configurableScope, { batch: true, contextMinutes: 100000, contextMessages: 1 })).messages.length, 1);
   assert.equal((await context.batchStatus(configurableScope, { contextMinutes: 0 })).pendingCount, 45);

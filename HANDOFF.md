@@ -1,5 +1,11 @@
 # Current handoff
 
+## Readable model message input (2026-11-10; deployment pending)
+
+Private messages, group batches and additional messages returned by check_pending_events/wait_reply now use readable text blocks instead of a serialized record/components JSON body. Headers retain supplied speaker/time and message IDs; inline markers retain child relations, folded card/detail references, attachments/image IDs and unverified transcripts. Rendering never acquires media or referenced bodies. Initial turn guidance follows the chat blocks; event status remains JSON with bodies in separate text blocks. Stored graphs, explicit detail/content-page JSON, authorization, receipt semantics and existing preview limits remain unchanged. Existing records need no migration or clearing. Existing model threads retain previously supplied JSON; an operator may refresh the relevant conversation to start clean without deleting records.
+
+Validation: six offline checkpoints passed (content codecs, message detail/images, conversation events, group behavior, Codex lifecycle and MCP codecs), including the mixed card/GIF/file matrix, private/group model references, actual detail pixels, text order/whitespace, opaque reference leaves, missing metadata, event-tool encoding and exact input receipts. Changed-module syntax/import and whitespace checks passed. A synthetic renderer prototype was validated and removed. No runtime records, model/QQ/browser call, cleanup or restart was used. The user deploys from `/home/YUE___/llm-bot` with `docker compose up -d --build bot --no-deps`, preserving volumes, preferences, permissions and stopped tasks; live model behavior remains operator-validated.
+
 ## Whole-batch attention and optional participation (2026-11-10; deployment pending)
 
 Base instructions now ask the model to consider every supplied QQ message, its speaker and its relation to the conversation before choosing what merits a response, rather than allowing the last message to eclipse earlier questions. Participation explicitly includes available memes/images and message interactions; ordinary code/file/number help is optional. Internal orchestration is described only as calling provided tools. Tool capabilities, backend permissions and delivery behavior are unchanged.

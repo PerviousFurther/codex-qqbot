@@ -6,6 +6,8 @@ SnowLuma integration uses upstream `@snowluma/sdk@2.2.1`: authenticated OneBot W
 
 See [HANDOFF.md](HANDOFF.md) for deployment status, commands and volume locations; [docs/architecture.md](docs/architecture.md) for module contracts; [AGENTS.md](AGENTS.md) for development rules; and [docs/audio-decoder.md](docs/audio-decoder.md) for local speech recognition.
 
+QQ message input is presented to the model as readable `[Message]` text blocks with supplied speaker/time, message references, card previews and attachment references. Private input, group batches and mid-turn event bodies share this format. Stored message graphs and explicit detail results remain structured; existing records need no migration or clearing. Previously supplied JSON remains in an existing model thread until that conversation is refreshed.
+
 ## Command interaction
 
 SnowLuma menus retain named commands and are available only in explicitly bound administrator private chats. Send `/help` for help or `/settings` for management. In groups and ordinary private chats, slash-prefixed text and `切换模型` are ordinary conversation input and never open command menus, resolve command references or execute settings. Existing private-input and group collection/participation gates still apply. Group actions use the actual numeric QQ group ID, for example `/group view 123456789`, `/group allow 123456789` and `/group remark 123456789 Weekend discussion`. Discover current groups with `/groups` first.

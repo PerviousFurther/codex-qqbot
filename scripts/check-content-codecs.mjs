@@ -26,6 +26,29 @@ const media = record => record.components.filter(item => ['image', 'audio', 'vid
 const forward = record => record.components.find(item => ['forwarded', 'parallel', 'embedded'].includes(item.relation));
 const body = record => record.components.filter(item => item.type === 'text').map(item => item.text).join('');
 
+// Chat rendering preserves prose/order and necessary evidence without the JSON
+// wrapper. A body-free reference must not touch even an accidental body getter.
+const opaqueRef = { type: 'record_ref', messageId: 'opaque', relation: 'quote', status: 'BODY_NOT_DELIVERED' };
+Object.defineProperty(opaqueRef, 'body', { get() { throw new Error('REFERENCE_BODY_READ'); } });
+const readable = agentInput({ messageContent: { type: 'record', messageId: 'outer',
+  speaker: { name: 'Alice\n[Message]', openid: 'speaker-a' }, components: [
+    { type: 'text', text: '  first\r\nsecond 😀  ' }, opaqueRef,
+    { type: 'record', relation: 'parallel', components: [
+      { type: 'record_ref', messageId: 'child-1', relation: 'forwarded' },
+      { type: 'record_ref', messageId: 'child-2', relation: 'embedded' },
+    ] },
+    { type: 'audio', id: 'audio-ref', transcript: { text: 'unverified words', source: 'qq_platform_asr' } },
+    { type: 'image', id: 'missing-pixels' },
+  ] } });
+assert(readable.includes('Alice ［Message］ | speaker=speaker-a'));
+assert(readable.includes('  first\r\nsecond 😀  '));
+assert(readable.includes('[record_ref | opaque | quote | BODY_NOT_DELIVERED; body not expanded]'));
+assert(readable.includes('[Message | parallel]'));
+assert(readable.indexOf('child-1 | forwarded') < readable.indexOf('child-2 | embedded'));
+assert(readable.includes('[Unverified qq_platform_asr]: unverified words'));
+assert(readable.includes('attachment://missing-pixels | image reference unavailable'));
+assert(!readable.includes('"components"')); assert(!readable.includes('"type"'));
+
 const root = await mkdtemp(join(tmpdir(), 'watch-content-check-'));
 const store = new Store(root), images = new MessageImages(store);
 const records = new MessageRecords(store, images), groups = new GroupContext(store);
@@ -55,8 +78,14 @@ try {
       assert(!JSON.stringify(retained).includes('ftn.qq.com'));
     }
     const projection = contentCodecs.value('message.record', retained).to('message.content').single();
-    const model = JSON.parse(agentInput(group ? { groupContext: { messages: [{ message: projection }] } } : { messageContent: projection }));
-    for (const value of [captured, retained, projection, model]) {
+    const model = agentInput(group ? { groupContext: { messages: [{ message: projection }] } } : { messageContent: projection });
+    assert(model.includes('QQ interaction'));
+    assert(!model.includes('PRIVATE_SUFFIX')); assert(!model.includes('gchat.qpic.cn'));
+    if (type !== 'poke') {
+      assert(model.includes('record_ref | slmsg~-42 | reaction'));
+      assert(model.includes(type === 'add' ? 'added' : 'removed'));
+    }
+    for (const value of [captured, retained, projection]) {
       assert([...recordComponents(value), value].some(part => part.source === 'qq_interaction_notice'));
       assert(JSON.stringify(value).includes('QQ interaction'));
       assert(!JSON.stringify(value).includes('PRIVATE_SUFFIX'));
@@ -100,8 +129,18 @@ try {
       assert(!JSON.stringify(retained).includes('ftn.qq.com'));
     }
     const projection = contentCodecs.value('message.record', retained).to('message.content').single();
-    const model = JSON.parse(agentInput(kind === 'group' ? { groupContext: { messages: [{ message: projection }] } } : { messageContent: projection }));
-    for (const value of [captured, retained, projection, model]) {
+    const model = agentInput(kind === 'group' ? { groupContext: { messages: [{ message: projection }] } } : { messageContent: projection });
+    assert(model.includes('[fixture.card:Fixture card]'));
+    assert(model.includes('[second:Second card]'));
+    assert(model.includes('QQ表情:99999'));
+    assert(model.includes('record_ref | slmsg~123 | quote'));
+    for (const item of media(projection)) {
+      assert(model.includes(`attachment://${item.id}`));
+      if (item.imageId) assert(model.includes(`image_id=${item.imageId}`));
+      assert(model.includes(item.filename));
+    }
+    for (const secret of ['SECRET_TOKEN', 'PRIVATE_POINTER', 'PRIVATE_FORWARD_KEY', 'gchat.qpic.cn']) assert(!model.includes(secret));
+    for (const value of [captured, retained, projection]) {
       const parts = [...recordComponents(value)];
       assert.equal(parts.filter(p => p.type === 'card').length, 2);
       assert(parts.some(p => p.type === 'image' && p.imageId));
@@ -235,9 +274,16 @@ try {
     const captured = await records.capture(target, delivered, false, kind === 'group');
     const retained = (await records.detail(target, id)).message;
     const projection = contentCodecs.value('message.record', retained).to('message.content').single();
-    const model = JSON.parse(agentInput(kind === 'group'
-      ? { groupContext: { messages: [{ message: projection }] } } : { messageContent: projection }));
-    for (const value of [captured, retained, projection, model]) {
+    const model = agentInput(kind === 'group'
+      ? { groupContext: { messages: [{ message: projection }] } } : { messageContent: projection });
+    assert(model.includes('[card:Fixture]')); assert(model.includes(`[details: ${id}]`));
+    assert(!model.includes('token=private'));
+    for (const item of media(projection)) {
+      assert(model.includes(`attachment://${item.id}`));
+      if (item.imageId) assert(model.includes(`image_id=${item.imageId}`));
+      assert(model.includes(item.filename));
+    }
+    for (const value of [captured, retained, projection]) {
       const parts = [...recordComponents(value)];
       const share = parts.find(part => part.type === 'card');
       if (share.folded) {
@@ -448,16 +494,17 @@ try {
     assert.equal(component.timestamp, undefined); assert.equal(component.speaker, undefined);
   }
   const longText = 'full user text '.repeat(300);
-  const input = JSON.parse(agentInput({ text: longText, messageContent: card, groupContext: { messages: [
+  const input = agentInput({ text: longText, messageContent: card, groupContext: { messages: [
     { message: { type: 'record', messageId: 'g1', timestamp: '2026-01-01T00:00:00Z', components: [{ type: 'text', text: 'batch body' }] },
       timestamp: '26/01/01-08:00', revision: 1 },
-  ] } }));
-  assert.equal(input.type, 'record'); assert.equal(input.timestamp, undefined); assert.equal(input.speaker, undefined);
-  assert(!input.components.some(item => item.type === 'text' && item.text === longText));
-  assert(input.components.some(item => item.type === 'record' && item.messageId === card.messageId));
-  const batch = input.components.find(item => item.source === 'group_discussion_batch');
-  assert.equal(batch.timestamp, undefined); assert.equal(batch.components[0].timestamp, '26/01/01-08:00');
-  assert.equal(body(batch.components[0]), 'batch body');
+  ] } });
+  assert(!input.includes(longText));
+  assert(input.includes(`[Message | ${card.messageId}`));
+  assert(input.includes('[Message | g1 | 26/01/01-08:00]\nbatch body\n[/Message]'));
+  assert(!input.includes('backend_model_input'));
+  assert(!input.includes('group_discussion_batch'));
+  assert(input.indexOf(card.messageId) < input.indexOf('batch body'));
+  assert(input.indexOf('batch body') < input.indexOf('Turn context (backend guidance)'));
 
   // Initial input and explicit detail use the same shallow representation.
   const foreground = new ConversationRequests({ store, messageImages: images, messageRecords: records, recordMessageElements() {} });
@@ -548,8 +595,8 @@ try {
   const preview = contentCodecs.value('message.record', complete).to('message.content').single();
   assert.equal(preview.components[0].folded, true);
   assert(!JSON.stringify(preview).includes('TAIL_SEARCH_NEEDLE'));
-  assert.equal(JSON.parse(agentInput({ text: fullText, messageContent: preview })).components
-    .filter(item => item.type === 'text' && item.text === fullText).length, 0);
+  assert(!agentInput({ text: fullText, messageContent: preview }).includes('TAIL_SEARCH_NEEDLE'));
+  assert(agentInput({ messageContent: preview }).includes(`[Folded ${fullText.length} characters: complete]`));
   let serialized = '', contentOffset = 0;
   do {
     const result = await records.detail(scope, 'complete', { content_offset: contentOffset, content_limit: 997 });
@@ -573,19 +620,23 @@ try {
   const metadataRef = contentCodecs.value('message.record', fullMetadata).to('message.content').single();
   assert.equal(metadataRef.status, 'DETAIL_REQUIRED'); assert.equal(metadataRef.type, 'record_ref');
   assert(!('components' in metadataRef));
-  assert.equal(JSON.parse(agentInput({ messageContent: metadataRef })).components[0].type, 'record_ref');
-  const groupRefInput = JSON.parse(agentInput({ groupContext: { messages: [{ message: metadataRef }] } }));
-  assert.equal(groupRefInput.components[0].components[0].type, 'record_ref');
+  const privateRefInput = agentInput({ messageContent: metadataRef });
+  const groupRefInput = agentInput({ groupContext: { messages: [{ message: metadataRef }] } });
+  for (const value of [privateRefInput, groupRefInput]) {
+    assert(value.startsWith('[record_ref | full-metadata'));
+    assert(value.includes('DETAIL_REQUIRED; body not expanded]'));
+    assert(!value.includes('TAIL_SEARCH_NEEDLE'));
+  }
   const indexOnly = { revision: 42, timestamp: '26/11/07-08:00', openid: 'INDEX_IDENTITY', name: 'INDEX_NAME',
     text: 'INDEX_BODY', images: [{ id: 'INDEX_IMAGE' }] };
-  const canonicalOnly = JSON.parse(agentInput({ groupContext: { messages: [
+  const canonicalOnly = agentInput({ groupContext: { messages: [
     { ...indexOnly, message: metadataRef },
     { ...indexOnly, message: { type: 'record', messageId: 'unknown-source', timestamp: null, components: [] } },
-  ] } }));
-  assert.deepEqual(canonicalOnly.components[0].components[0], metadataRef);
-  assert.equal(canonicalOnly.components[0].components[1].timestamp, null);
-  assert.equal(canonicalOnly.components[0].components[1].speaker, undefined);
-  assert(!JSON.stringify(canonicalOnly.components[0]).includes('INDEX_'));
+  ] } });
+  assert(canonicalOnly.startsWith(privateRefInput.split('\n\nTurn context')[0]));
+  assert(canonicalOnly.includes('[Message | unknown-source]\n\n[/Message]'));
+  assert(!canonicalOnly.includes('INDEX_'));
+  assert(!canonicalOnly.includes(indexOnly.timestamp));
   assert.throws(() => agentInput({ groupContext: { messages: [indexOnly] } }), /MESSAGE_RECORD_FORMAT_UNSUPPORTED/);
 
   const manyAttachments = await records.capture(scope, incoming('attachments', { attachments:
