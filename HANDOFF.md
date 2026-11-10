@@ -1,6 +1,14 @@
 # Current handoff
 
-## Readable model message input (2026-11-10; deployment pending)
+## Numeric scheduled-sharing selectors (2026-11-10; deployment pending)
+
+Scheduled-sharing menus and group-settings links now use `/sharing group:NUMBER` and `/sharing qq:NUMBER`, including interval/window and on/off edits. Group and private selectors remain distinct when their numbers match. `/sharing current` remains available. Selection requires a known target admitted by the existing current-channel directory; retained OpenIDs are never interpreted as QQ numbers. CommandReferences no longer converts or resolves sharing selectors. Old `/sharing #N` and internal-hash commands must be replaced by newly opened menu commands. Saved schedules/scopes/preferences/stops are unchanged, with no migration or cleanup.
+
+Offline group-behavior and administrator-UI checkpoints, four changed-module syntax/import checks, two checkpoint syntax checks and whitespace checks passed. Fixtures cover numeric list/group entry points, private/group number collision, edits, unknown/malformed/old selectors without mutation, retained-identity exclusion, reference passthrough, cancellation and existing scheduling behavior. A disposable synthetic selector prototype was removed. No live QQ/model/browser call, runtime data mutation or restart was performed. The user deploys from `/home/YUE___/llm-bot` with `docker compose up -d --build bot --no-deps`; live menus remain operator-validated.
+
+## Readable model message input (2026-11-10; deployed by operator)
+
+The operator supplied a successful `docker compose up -d --build bot --no-deps` result after commit feeabbd: the bot image was built and its container recreated/started. This also built the pre-existing uncommitted source changes in the working tree. No live reply or independent container-health check was performed here.
 
 Private messages, group batches and additional messages returned by check_pending_events/wait_reply now use readable text blocks instead of a serialized record/components JSON body. Headers retain supplied speaker/time and message IDs; inline markers retain child relations, folded card/detail references, attachments/image IDs and unverified transcripts. Rendering never acquires media or referenced bodies. Initial turn guidance follows the chat blocks; event status remains JSON with bodies in separate text blocks. Stored graphs, explicit detail/content-page JSON, authorization, receipt semantics and existing preview limits remain unchanged. Existing records need no migration or clearing. Existing model threads retain previously supplied JSON; an operator may refresh the relevant conversation to start clean without deleting records.
 

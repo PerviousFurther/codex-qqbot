@@ -58,7 +58,7 @@ try {
     `/group schedule ${id}`, ...['chars', 'count', 'wait', 'context', 'messages'].map(field => `/group schedule ${id} ${field}`),
     `/group-models ${id}`, `/group-thinking ${id}`, `/group-memory ${id}`,
     '/memory', '/contents', '/stop', '/help', '/status', '/context-sharing',
-    '/sharing', '/sharing current', `/sharing ${id}`, '/settings sessions'];
+    '/sharing', '/sharing current', '/settings sessions'];
   for (const command of pages) {
     const response = await render(command); menus.set(command, response);
     assert.equal(typeof response.text, 'string', command);
@@ -78,6 +78,12 @@ try {
   // Object references preserve named operations and bind IDs to a scope/list.
   let clock = 1000;
   const references = new CommandReferences(store, () => clock);
+  const sharingButtons = { rows: [[{ label: '群聊', command: '/sharing group:777777' },
+    { label: '私聊', command: '/sharing qq:777777 interval', enter: false,
+      input: { label: '分钟', example: '60' } }]] };
+  assert.deepEqual(await references.prepare(scope, sharingButtons), sharingButtons);
+  assert.equal((await references.resolve(scope, '/sharing qq:777777 interval 30')).text, '/sharing qq:777777 interval 30');
+  assert.equal((await references.resolve(scope, '/sharing #24')).text, '/sharing #24');
   for (const menu of menus.values()) {
     const projected = await references.prepare(scope, menu.buttons);
     assert.deepEqual(await references.prepare(scope, menu.buttons), projected);

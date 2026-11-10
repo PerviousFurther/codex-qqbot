@@ -65,7 +65,7 @@ try {
           await new Promise(resolve => options.signal.addEventListener('abort', resolve, { once: true }));
           await assert.rejects(options.onReply('must not send during quiet hours'), /REPLY_TURN_EXPIRED/);
         } else if (phase === 'intake') {
-          await task.groupRuntime.observe({ kind: 'group', groupOpenid: 'scheduled', senderId: 'participant',
+          await task.groupRuntime.observe({ kind: 'group', groupOpenid: 'sl~123456~777777', senderId: 'participant',
             messageId: 'scheduled-live-input', content: 'a new discussion message' });
           const events = await options.onEvents();
           assert.equal(events.events.length, 1);
@@ -73,7 +73,7 @@ try {
           assert(events.events[0].data.messages.some(row => row.messageId === 'scheduled-live-input'));
           assert.equal((await task.groupContext.batchStatus(options.scope)).pendingCount, 0);
         } else if (phase === 'revoke') {
-          await task.scheduledSharing.handle('c2c:operator', `/sharing ${scopeId(options.scope)} off`);
+          await task.scheduledSharing.handle('c2c:operator', '/sharing group:777777 off');
           await assert.rejects(options.onReply('must not send'), /REPLY_TURN_EXPIRED/);
         } else if (phase !== 'silent') {
           await options.onReply('A public recommendation https://example.org/article');
@@ -100,23 +100,42 @@ try {
     task.sendRoutedReply = (scope, text, isActive, beforeSend, media, beforeCommit, file) =>
       delivery.send(scope, { text, media, file }, { isActive, beforeSend, beforeCommit, history: true });
     try {
-      const admin = 'c2c:operator', groupScope = 'group:scheduled';
+      const admin = 'c2c:operator', groupScope = 'group:sl~123456~777777';
       const scheduler = () => task.scheduledSharing;
       const timerFor = scope => scheduler().entries.get(scope)?.timer;
       const fire = async scope => {
         const timer = timerFor(scope); assert(timer, `missing timer for ${scope}`);
         now = Math.max(now, timer.at); timers.delete(timer); await timer.callback();
       };
-      const group = await task.groupAccess.observe('scheduled');
+      const group = await task.groupAccess.observe('sl~123456~777777');
       await task.groupAccess.update(group.id, g => { g.allowed = true; g.listen = true; g.engage = false; g.push = false; });
       assert.deepEqual(await scheduler().records(), {});
+      // Public selectors use known SnowLuma numbers, with kind separation and no
+      // hash/# aliases. Viewing cannot enable work or rewrite stored scopes.
+      await task.replyContacts.observe({ kind: 'c2c', senderId: 'sl~123456~777777', messageId: 'same-number' });
+      await task.replyContacts.observe({ kind: 'c2c', senderId: 'legacy-openid', messageId: 'legacy-contact' });
+      const menu = await scheduler().handle(admin, '/sharing');
+      const commands = menu.buttons.rows.flat().map(item => item.command);
+      assert(commands.includes('/sharing group:777777'));
+      assert(commands.includes('/sharing qq:777777'));
+      assert(commands.every(command => !command.includes('#')));
+      assert(!commands.some(command => command.includes(scopeId('c2c:legacy-openid'))));
+      assert.deepEqual(await scheduler().records(), {});
+      await scheduler().handle(admin, '/sharing qq:777777 interval 23');
+      assert.equal((await scheduler().records())[scopeId('c2c:sl~123456~777777')].minutes, 23);
+      assert.equal((await scheduler().records())[group.id], undefined);
+      const beforeInvalid = await scheduler().records();
+      for (const command of ['/sharing #24 on', `/sharing ${group.id} on`, '/sharing qq:000777777 on'])
+        await scheduler().handle(admin, command);
+      await assert.rejects(scheduler().handle(admin, '/sharing qq:999999 on'), /CONVERSATION_NOT_ALLOWED/);
+      assert.deepEqual(await scheduler().records(), beforeInvalid);
       await scheduler().start();
       await scheduler().handle(admin, '/sharing current interval 10');
       await scheduler().handle(admin, '/sharing current window all');
       await scheduler().handle(admin, '/sharing current on');
-      await scheduler().handle(admin, `/sharing ${group.id} interval 20`);
-      await scheduler().handle(admin, `/sharing ${group.id} window all`);
-      await scheduler().handle(admin, `/sharing ${group.id} on`);
+      await scheduler().handle(admin, '/sharing group:777777 interval 20');
+      await scheduler().handle(admin, '/sharing group:777777 window all');
+      await scheduler().handle(admin, '/sharing group:777777 on');
       assert.equal(timers.size, 2);
       await scheduler().handle(admin, '/sharing current interval 0');
       assert.equal((await scheduler().records())[scopeId(admin)].minutes, 10);
@@ -150,7 +169,7 @@ try {
         message: { kind: 'c2c', senderId: 'operator', messageId: 'normal-private-request', content: 'hello' },
         text: 'hello', reply: async () => {}, ignored: () => assert.fail('ordinary private request was ignored') });
       assert.equal(ordinaryCalls, 1); assert.equal(timerFor(admin).at, now + 600000);
-      await task.groupRuntime.observe({ kind: 'group', groupOpenid: 'scheduled', senderId: 'participant',
+      await task.groupRuntime.observe({ kind: 'group', groupOpenid: 'sl~123456~777777', senderId: 'participant',
         messageId: 'normal-group-request', content: 'a normal collected message' });
       const normalBatch = await task.groupContext.batchStatus(groupScope);
       await task.requests.process(await task.groupAccess.read(group.id), { kind: 'batch', reason: 'wait', status: normalBatch });
@@ -175,7 +194,7 @@ try {
       assert.equal((await scheduler().records())[group.id].enabled, false); assert.equal(timerFor(groupScope), null);
       // Saved stops remain authoritative after a schedule is explicitly enabled.
       await task.stopConversation(groupScope);
-      await scheduler().handle(admin, `/sharing ${group.id} on`);
+      await scheduler().handle(admin, '/sharing group:777777 on');
       const stoppedCalls = calls; await fire(groupScope); assert.equal(calls, stoppedCalls);
       assert.equal((await task.groupAccess.read(group.id)).taskBlocked, 'ADMIN_STOPPED');
       await task.groupAccess.update(group.id, g => { g.taskBlocked = null; });
@@ -193,10 +212,10 @@ try {
       assert.equal((await task.groupAccess.read(group.id)).taskBlocked, 'SEND_FAILED');
       assert.equal((await scheduler().records())[group.id].enabled, false);
       assert.equal(accepted.length, beforeFailures); assert(notices.includes('QQ_PUSH_FAILED'));
-      await task.replyContacts.observe({ kind: 'c2c', senderId: 'contact', messageId: 'contact-message' });
-      const contactScope = 'c2c:contact', contactId = scopeId(contactScope);
-      await scheduler().handle(admin, `/sharing ${contactId} window all`);
-      await scheduler().handle(admin, `/sharing ${contactId} on`);
+      await task.replyContacts.observe({ kind: 'c2c', senderId: 'sl~123456~888888', messageId: 'contact-message' });
+      const contactScope = 'c2c:sl~123456~888888';
+      await scheduler().handle(admin, '/sharing qq:888888 window all');
+      await scheduler().handle(admin, '/sharing qq:888888 on');
       phase = 'send'; await fire(contactScope);
       assert.equal(accepted.length, beforeFailures + 1);
       await fixtureStore.write(task.chatAccess.path, { publicPrivateChat: false });
@@ -206,21 +225,21 @@ try {
       await task.stopConversation(contactScope); assert.equal(timerFor(contactScope), null);
       // Scope/revision checks also apply after upload/reservation, independently of timer cancellation.
       await task.groupAccess.update(group.id, g => { g.taskBlocked = null; g.pushError = null; });
-      await scheduler().handle(admin, `/sharing ${group.id} on`);
+      await scheduler().handle(admin, '/sharing group:777777 on');
       const revision = (await scheduler().records())[group.id].revision;
       const currentOnly = await task.replyRouting.session(groupScope, 'upload-check', () => true,
         owner => scheduler().check(groupScope, revision, () => true, owner), { currentOnly: true, kind: 'scheduled' });
       await assert.rejects(currentOnly.send('admin:1', 'forbidden'), /REPLY_TARGET_NOT_ALLOWED/);
       const normalSend = task.sendRoutedReply;
       task.sendRoutedReply = async (_scope, _text, _active, beforeSend, _media, beforeCommit) => {
-        await beforeSend(); await scheduler().handle(admin, `/sharing ${group.id} off`); await beforeCommit();
+        await beforeSend(); await scheduler().handle(admin, '/sharing group:777777 off'); await beforeCommit();
         assert.fail('revoked scheduled send reached submission');
       };
       await assert.rejects(currentOnly.send('current', 'cancelled before submission'), /REPLY_TURN_EXPIRED/);
       task.sendRoutedReply = normalSend;
       const revoked = await task.groupAccess.read(group.id);
       assert.equal(revoked.pushPending, false); assert.equal(revoked.taskBlocked, null); assert.equal(revoked.pushError, null);
-      await scheduler().handle(admin, `/sharing ${group.id} on`);
+      await scheduler().handle(admin, '/sharing group:777777 on');
       const enabled = (await scheduler().records())[group.id];
       await task.groupAccess.update(group.id, g => { g.listen = false; });
       await assert.rejects(scheduler().check(groupScope, enabled.revision), /COLLECTION_DISABLED/);
@@ -236,13 +255,13 @@ try {
       assert.equal(sharingWindow(at('03:00:00'), '22:00-06:00').endAt, at('06:00:00'));
       assert.equal(sharingWindow(at('06:00:00'), '22:00-06:00').nextAt, at('22:00:00'));
       assert(!validSharingWindow('08:00-08:00')); assert(!validSharingWindow('25:00-06:00'));
-      await scheduler().handle(admin, `/sharing ${group.id} window 25:00-06:00`);
+      await scheduler().handle(admin, '/sharing group:777777 window 25:00-06:00');
       assert.equal((await scheduler().records())[group.id].window, 'all');
       now = at('22:30:00');
-      await scheduler().handle(admin, `/sharing ${group.id} window 08:00-23:00`);
+      await scheduler().handle(admin, '/sharing group:777777 window 08:00-23:00');
       phase = 'silent'; await fire(groupScope); assert.equal(timerFor(groupScope).at, at('08:00:00') + day);
       // Upload completion cannot publish during quiet hours even if the timer callback is delayed.
-      now = at('22:30:00'); await scheduler().handle(admin, `/sharing ${group.id} window 08:00-23:00`);
+      now = at('22:30:00'); await scheduler().handle(admin, '/sharing group:777777 window 08:00-23:00');
       const quietRevision = (await scheduler().records())[group.id].revision;
       const quietRouting = await task.replyRouting.session(groupScope, 'quiet-upload', () => true,
         owner => scheduler().check(groupScope, quietRevision, () => true, owner), { currentOnly: true, kind: 'scheduled' });
@@ -254,7 +273,7 @@ try {
       assert.equal((await task.groupAccess.read(group.id)).pushPending, false);
       assert.equal((await task.groupAccess.read(group.id)).taskBlocked, null);
       task.sendRoutedReply = normalSend;
-      now = at('22:30:00'); await scheduler().handle(admin, `/sharing ${group.id} window 08:00-23:00`);
+      now = at('22:30:00'); await scheduler().handle(admin, '/sharing group:777777 window 08:00-23:00');
       phase = 'quiet-boundary'; const modelStarted = started();
       const beginning = timerFor(groupScope); now = beginning.at; timers.delete(beginning);
       const active = beginning.callback(); await modelStarted;
@@ -446,6 +465,7 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
       assert(selectionReplies.some(item => item.body.text.includes('Synthetic group')));
       const actions = selectionReplies.flatMap(item => item.body.buttons?.rows.flat() ?? []);
       assert(actions.some(item => item.command.includes('777777')));
+      assert(actions.some(item => item.command === '/sharing group:777777'));
       assert(!actions.some(item => item.command.startsWith('/action ')));
       assert(actions.every(item => !item.command.includes(group.id)));
       assert.equal(queued.length, queuedBeforeMenus + 4);
