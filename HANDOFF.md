@@ -1,5 +1,11 @@
 # Current handoff
 
+## Proactive memory and independent judgment (2026-11-10; deployment pending)
+
+The shared-memory guide is shortened from 318 to 213 English words. It encourages selective notes without reminders for lasting points, meaningful corrections and supported lessons from mistakes or deception, including what to check next time. Lessons remain revisable evidence rather than permanent labels about people. Shared-note privacy and authorization boundaries remain in place; no stored notes or seeded guide files are rewritten. Base instructions remove duplicated memory guidance and distinguish bot administrators from QQ group administrators/owners in one sentence. Reply guidance encourages evidence-based judgment instead of deference to status, insistence or flattery, while avoiding reflexive disagreement.
+
+Validation: offline shared-memory/public-history and Codex lifecycle checkpoints, prompt imports/current-guide injection and whitespace checks passed. These checks do not establish model willingness to take notes or resistance to deception; live conversational behavior remains operator-validated. No model, QQ or browser call, runtime-data mutation or service restart was performed. The user deploys from `/home/YUE___/llm-bot` with `docker compose up -d --build bot --no-deps`, preserving volumes, notes, credentials, settings and stopped tasks.
+
 ## SnowLuma send-error diagnostics (2026-11-08; deployment pending)
 
 Send diagnostics now retain the actual HTTP status (including HTTP 200 with a failed OneBot envelope), action, upload/submission stage, API/transport/timeout classification and numeric retcode. The adapter recognizes fixed SnowLuma send-rejection and missing-response templates; recognized rejection results retain the bounded inner numeric result code. Unknown wording is explicitly classified as UNKNOWN. Raw SDK wording, messages, response bodies, endpoints, paths, recipient identifiers and credentials are not retained. The group channel now forwards the complete safe delivery metadata instead of dropping HTTP/platform codes; persisted diagnostics, the report summary/appendix and saved group-error descriptions retain the same fields. Existing records cannot recover previously discarded details. Send deadlines, retries, archival, failure/uncertainty policy and existing group stops are unchanged.
