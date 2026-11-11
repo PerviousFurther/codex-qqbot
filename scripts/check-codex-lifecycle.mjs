@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ReplyBridge, callReplyBridge } from '../lib/reply-bridge.mjs';
 import { agentStderrFailure } from '../lib/agent-diagnostics.mjs';
+import { DEFAULT_SYSTEM_PROMPT } from '../lib/system-prompt.mjs';
+import { personaInstructions } from '../lib/persona.mjs';
 
 function fixture(options = {}) {
   const adapter = new CodexAdapter(options); const rpc = new EventEmitter();
@@ -59,6 +61,29 @@ try {
   else process.env.LD_LIBRARY_PATH = originalLibraryPath;
   if (originalQqToken === undefined) delete process.env.SNOWLUMA_TOKEN;
   else process.env.SNOWLUMA_TOKEN = originalQqToken;
+}
+
+// Only the selected system prompt and persona are thread instructions. Editing
+// the prompt refreshes this conversation lazily and resumes its saved thread.
+{
+  const adapter = new CodexAdapter(); const requests = []; let session, resets = 0;
+  adapter.session = async () => session ??= { rpc: { request: async (method, params) => {
+    requests.push({ method, params });
+    return { thread: { id: 'retained-system-thread' }, sandbox: { type: 'readOnly' }, approvalPolicy: 'never' };
+  } }, bridge: { path: '/tmp/system-prompt-fixture.sock' } };
+  adapter.reset = async () => { resets++; session = null; };
+  const persona = { description: 'A concise character.', name: 'custom' };
+  const options = { scope: 'group:prompt-fixture', persona, allowReplies: true, checkpoint: { threadId: 'retained-system-thread' } };
+  await adapter.prepare(options);
+  assert.equal(requests[0].params.baseInstructions, DEFAULT_SYSTEM_PROMPT);
+  assert.equal(requests[0].params.developerInstructions, personaInstructions(persona));
+  await adapter.prepare(options); assert.equal(requests.length, 1);
+  await adapter.prepare({ ...options, systemPrompt: 'Exactly this administrator prompt.\nNo appended behavior.' });
+  assert.equal(resets, 1); assert.equal(requests.length, 2);
+  assert.equal(requests[1].method, 'thread/resume');
+  assert.equal(requests[1].params.threadId, 'retained-system-thread');
+  assert.equal(requests[1].params.baseInstructions, 'Exactly this administrator prompt.\nNo appended behavior.');
+  assert.equal(requests[1].params.developerInstructions, personaInstructions(persona));
 }
 
 const f = fixture();

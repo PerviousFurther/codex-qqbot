@@ -19,7 +19,8 @@ import { ChatResponse } from '../lib/chat-response.mjs';
 import { RequestUpdates } from '../lib/request-updates.mjs';
 import { AdminNotifications } from '../lib/admin-notifications.mjs';
 import { personaTokenLimit, personaTokens } from '../lib/persona-tokens.mjs';
-import { conversationInstructions } from '../lib/agent-instructions.mjs';
+import { personaInstructions } from '../lib/persona.mjs';
+import { DEFAULT_SYSTEM_PROMPT, SystemPromptSettings } from '../lib/system-prompt.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'watch-admin-ui-'));
 const store = new Store(root); let controller;
@@ -54,7 +55,7 @@ try {
   };
   const pages = ['/settings', '/settings chat', '/settings data', '/settings display', '/settings browsing',
     '/preferences', '/preferences topics', '/preferences avoid', '/preferences duration', '/preferences style',
-    '/persona', '/persona custom',
+    '/persona', '/persona custom', '/system-prompt', '/system-prompt view 2',
     '/models', '/models 2', '/thinking', '/groups', `/group view ${id}`, `/group more ${id}`,
     `/group schedule ${id}`, ...['chars', 'count', 'wait', 'context', 'messages'].map(field => `/group schedule ${id} ${field}`),
     `/group-models ${id}`, `/group-thinking ${id}`, `/group-memory ${id}`,
@@ -143,6 +144,38 @@ try {
   assert.deepEqual(await controller.groupAccess.read(id), beforeGroup);
   await render('/settings sessions 2');
 
+  // Global prompt edits are private administrator commands, never inference or file writes.
+  assert(homeButtons.some(button => button.command === '/system-prompt'));
+  assert.equal((await controller.systemPromptSettings.read()).text, DEFAULT_SYSTEM_PROMPT);
+  const customPrompt = 'Observe every supplied message.\n\nKeep punctuation,  spaces and Markdown **as written**.  ';
+  await render('/system-prompt set ' + customPrompt);
+  assert.deepEqual(await new SystemPromptSettings(controller).read(), { text: customPrompt, custom: true });
+  for (const command of ['/system-prompt set', '/system-prompt set   ', '/system-prompt set ' + 'a'.repeat(65537), '/system-prompt reset extra']) await render(command);
+  await render('/system-prompt set denied', { scope: 'c2c:other', admin: false, private: true });
+  await render('/system-prompt reset', { scope: groupScope, admin: true, private: false });
+  await assert.rejects(controller.systemPromptSettings.handle('c2c:other', '/system-prompt reset'), /ADMIN_ACCESS_REVOKED/);
+  await assert.rejects(controller.systemPromptSettings.handle(groupScope, '/system-prompt reset'), /ADMIN_ACCESS_REVOKED/);
+  assert.equal((await controller.systemPromptSettings.read()).text, customPrompt);
+  const originalRun = controller.adapter.run;
+  let accepted, finish, runningOptions;
+  const entered = new Promise(resolve => { accepted = resolve; });
+  const held = new Promise(resolve => { finish = resolve; });
+  controller.adapter.run = async options => { runningOptions = options; accepted(); await held; return { sharedState: null }; };
+  const running = controller.run(scope, 'synthetic prompt-update turn', beforeCheckpoint);
+  await entered;
+  await render('/system-prompt set Next-turn prompt.');
+  assert.equal(runningOptions.systemPrompt, customPrompt);
+  assert.equal(runningOptions.signal.aborted, false);
+  finish(); await running;
+  controller.adapter.run = async options => { assert.equal(options.systemPrompt, 'Next-turn prompt.'); return { sharedState: null }; };
+  await controller.run(scope, 'synthetic next turn', beforeCheckpoint);
+  controller.adapter.run = originalRun;
+  assert.deepEqual(await controller.groupAccess.read(id), beforeGroup);
+  assert.deepEqual(await store.conversation(scope), beforeCheckpoint);
+  assert.equal(inference, 0);
+  await render('/system-prompt reset');
+  assert.deepEqual(await controller.systemPromptSettings.read(), { text: DEFAULT_SYSTEM_PROMPT, custom: false });
+
   // Long administrator persona commands reach token validation without entering inference.
   assert.equal(personaTokenLimit, 5000);
   const description = 'a '.repeat(personaTokenLimit - 1) + 'a';
@@ -156,7 +189,7 @@ try {
   assert(personaReplies.at(-1).text.includes('前 600 字符预览'));
   const savedPersona = await controller.personaSettings.read();
   assert.equal(savedPersona.description, description);
-  assert(conversationInstructions(scope, savedPersona).includes(JSON.stringify(description)));
+  assert(personaInstructions(savedPersona).includes(JSON.stringify(description)));
   await setPersona('/persona custom ' + description + ' a');
   assert(personaReplies.at(-1).text.includes('5001/5000'));
   assert.deepEqual(await controller.personaSettings.read(), savedPersona);

@@ -1,6 +1,14 @@
 # Current handoff
 
-## Continuous browser approval chain (2026-11-11; deployment pending)
+## Editable system prompt and separate persona (2026-11-11; deployment pending)
+
+Consolidated conversation/reply/research/memory/public-content behavior in lib/system-prompt.md. Removed agent-instructions.mjs/content-workflow.mjs and separate reply/turn/group/scheduled behavior injection. The memory guide remains protected file documentation, without automatic prompt injection or changes to stored notes. Tools retain operation/protocol descriptions; runtime input supplies messages and capability metadata. SystemPromptSettings owns global system-prompt.json and private-administrator /system-prompt view/set/reset pages linked from settings. Edits replace the full prompt, preserve newlines/spacing after credential redaction and reject empty/invalid/over-64-KiB text. Saved custom prompts survive restart and record cleanup; reset selects the shipped default. Each next turn uses exactly the selected system prompt plus persona, refreshing an idle process and resuming its checkpoint when either changes. Active work, grants, schedules and stops remain intact; executable authorization, tool policy and final-output checks are unchanged.
+
+Validation: nine offline checkpoints passed (administrator UI, Codex lifecycle, content codecs, message detail/images, group behavior, conversation events, MCP codecs, reply routing and shared memory/public history). Fixtures verify administrator-private-only mutation, full replacement/persistence/reset, invalid-edit preservation, active-turn stability/next-turn application and same-thread instruction refresh. Changed-module syntax/import and whitespace checks passed. A synthetic multiline-command prototype was removed. No model/QQ/browser call, runtime-data mutation or service restart was performed. The user deploys from `/home/YUE___/llm-bot` with `docker compose up -d --build bot --no-deps`; QQ editing and conversational behavior remain operator-validated.
+
+## Continuous browser approval chain (2026-11-11; deployed by operator)
+
+The operator supplied a successful application build/recreate/start result after e60dbdb. This also built pre-existing working-tree source changes; live browser behavior was not independently validated.
 
 Browser operations now await encountered authorization gates before returning evidence, including additional host gates joining the same wait. Screenshot/text reads refresh their read-only observation if approval occurred during capture; clicks, uploads and submissions are never replayed. The proxy waits only on authorization, not open streams, response bodies or network idle. Removed the superseded pending_hosts/access_guidance output. Existing blocked_hosts metadata, exact-host grants, public-address checks, per-turn three-host review cap, aggregate 60-second approval budget and cancellation remain. The turn-owned review callback uses the current operation budget; resource approvals between operations no longer reuse a closed budget. No stored data or authorization is rewritten.
 

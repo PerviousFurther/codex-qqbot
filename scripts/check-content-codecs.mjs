@@ -504,7 +504,7 @@ try {
   assert(!input.includes('backend_model_input'));
   assert(!input.includes('group_discussion_batch'));
   assert(input.indexOf(card.messageId) < input.indexOf('batch body'));
-  assert(input.indexOf('batch body') < input.indexOf('Turn context (backend guidance)'));
+  assert(input.indexOf('batch body') < input.indexOf('Turn context (backend metadata)'));
 
   // Initial input and explicit detail use the same shallow representation.
   const foreground = new ConversationRequests({ store, messageImages: images, messageRecords: records, recordMessageElements() {} });
