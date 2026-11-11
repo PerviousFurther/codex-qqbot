@@ -45,7 +45,7 @@ let resolutions = 0, connects = 0, releaseReview;
 const abort = new AbortController();
 const gateway = await openWebProxy({ signal: abort.signal,
   requestDomain: async (host, signal) => {
-    if (!['native-review.example.org', 'native-cancel.example.org'].includes(host)) return 'denied';
+    if (!['native-review.example.org', 'native-followup.example.org', 'native-cancel.example.org'].includes(host)) return 'denied';
     return new Promise((accept, fail) => {
       const cancel = () => fail(new Error('WEB_APPROVAL_CANCELLED'));
       signal.addEventListener('abort', cancel, { once: true });
@@ -103,6 +103,28 @@ try {
     releaseReview('approved'); releaseReview = undefined;
     const [reviewed] = await once(reviewing, 'response'); for await (const _chunk of reviewed) { /* drain synthetic response */ }
     assert.equal(received.length, beforeSubmit + 1); assert.equal(received.at(-1).body.toString(), 'one submission');
+    // Approval must not open the rest of this browser context to new hosts.
+    // Exercise both HTTP requests and HTTPS/WSS CONNECT at the transport boundary.
+    for (const host of ['child.native-review.example.org', 'native-other.example.org']) {
+      const beforeDNS = resolutions, beforeOrigin = received.length;
+      const next = request('/followup', { path: `http://${host}:${origin.address().port}/followup` });
+      next.end(); const [blocked] = await once(next, 'response');
+      assert.equal(blocked.statusCode, 403); blocked.resume();
+      assert.equal(resolutions, beforeDNS); assert.equal(received.length, beforeOrigin);
+    }
+    for (const outcome of ['denied', 'approved']) {
+      const beforeDNS = resolutions, beforeConnect = connects;
+      const next = http.request({ hostname: proxyURL.hostname, port: proxyURL.port, method: 'CONNECT',
+        path: `native-followup.example.org:${echo.address().port}`, headers: { 'proxy-authorization': auth } });
+      const result = once(next, 'connect'); next.end();
+      for (let attempt = 0; !releaseReview && attempt < 100; attempt++) await new Promise(resolve => setImmediate(resolve));
+      assert(releaseReview); assert.equal(resolutions, beforeDNS); assert.equal(connects, beforeConnect);
+      // Even an "approved" callback cannot substitute for a persisted host grant.
+      releaseReview(outcome); releaseReview = undefined;
+      const [blocked, socket] = await result;
+      assert.equal(blocked.statusCode, 403); socket.destroy();
+      assert.equal(resolutions, beforeDNS); assert.equal(connects, beforeConnect);
+    }
     const revoked = once(granted, 'close'); granted.resume();
     await writeFile(path, JSON.stringify({ version: 1, approved: [], requests: [] }));
     assert.throws(() => gateway.check(), /WEB_DOMAIN_NOT_ALLOWED/); await revoked;
