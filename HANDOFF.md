@@ -1,5 +1,11 @@
 # Current handoff
 
+## Pending browser approval evidence (2026-11-11; deployment pending)
+
+Browser proxy approval waits now expose their live host set through both screenshots and rendered-text reads as pending_hosts; both also include blocked_hosts and guidance distinguishing a partial/verification page from successful access, login or task completion. An approved main page can still be observed while a separate verification/subresource host is held before DNS/connection. Returning the main page URL is not evidence that the pending host was reached. No global network-idle wait, automatic replay, policy grant or persisted-data change is added. The reported Claude/Cloudflare incident has not been reproduced live; this fixes the missing model-facing pending state, not a demonstrated transport bypass.
+
+Validation: offline web-renderer, web-session, web-access-requests and MCP-codec checkpoints passed, with synthetic sequential-host transport holds and pending-state projections for screenshot/text consumers. Changed-module syntax/import and whitespace checks passed. No Chromium/model/QQ call, runtime mutation or restart was performed. The user deploys from `/home/YUE___/llm-bot` with `docker compose up -d --build bot --no-deps`; live verification-page behavior remains operator-validated.
+
 ## Direct menu identifiers and bot output guidance (2026-11-10; deployment pending)
 
 Removed the auto-incrementing menu-reference owner, persistence, counter allocation, #number substitution/lookup and obsolete allocator checkpoints. A smaller stateless GroupCommands adapter retains only current-account group-number translation. File/media/record/content/website commands now retain their existing owner-generated IDs or tokens. Stop uses current, qq:NUMBER, group:NUMBER or all, with shared known-target selection also used by scheduled sharing; group settings link to the typed group selector. Owner-level administrator/scope/retention/existence checks and single-use ten-minute deletion confirmations remain. Previously saved #number commands stop working; reopen their menus. Existing reference/counter files are unused, not migrated or deleted. Preferences, records, files, schedules and saved stops are preserved.

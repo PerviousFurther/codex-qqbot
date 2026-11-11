@@ -99,10 +99,12 @@ try {
     reviewing.end('one submission');
     for (let attempt = 0; !releaseReview && attempt < 100; attempt++) await new Promise(resolve => setImmediate(resolve));
     assert(releaseReview); assert.equal(resolutions, beforeReview); assert.equal(received.length, beforeSubmit);
+    assert.deepEqual([...gateway.approvals.keys()], ['native-review.example.org']);
     await writeFile(path, JSON.stringify({ version: 1, approved: ['native-grant.example.org', 'native-review.example.org'], requests: [] }));
     releaseReview('approved'); releaseReview = undefined;
     const [reviewed] = await once(reviewing, 'response'); for await (const _chunk of reviewed) { /* drain synthetic response */ }
     assert.equal(received.length, beforeSubmit + 1); assert.equal(received.at(-1).body.toString(), 'one submission');
+    assert.equal(gateway.approvals.size, 0);
     // Approval must not open the rest of this browser context to new hosts.
     // Exercise both HTTP requests and HTTPS/WSS CONNECT at the transport boundary.
     for (const host of ['child.native-review.example.org', 'native-other.example.org']) {
@@ -119,10 +121,12 @@ try {
       const result = once(next, 'connect'); next.end();
       for (let attempt = 0; !releaseReview && attempt < 100; attempt++) await new Promise(resolve => setImmediate(resolve));
       assert(releaseReview); assert.equal(resolutions, beforeDNS); assert.equal(connects, beforeConnect);
+      assert.deepEqual([...gateway.approvals.keys()], ['native-followup.example.org']);
       // Even an "approved" callback cannot substitute for a persisted host grant.
       releaseReview(outcome); releaseReview = undefined;
       const [blocked, socket] = await result;
       assert.equal(blocked.statusCode, 403); socket.destroy();
+      assert.equal(gateway.approvals.size, 0);
       assert.equal(resolutions, beforeDNS); assert.equal(connects, beforeConnect);
     }
     const revoked = once(granted, 'close'); granted.resume();
@@ -170,6 +174,7 @@ console.log('Native browser proxy: streaming, arbitrary MIME/method/body, header
   };
   Object.assign(context, { newPage: async () => makePage(), close: async () => { contextCloses++; for (const page of pages) await page.close(); } });
   const proxy = { options: { server: 'http://fixture.invalid' }, failures: new Map([['blocked.example', 'WEB_DOMAIN_NOT_ALLOWED']]),
+    approvals: new Map([['verification.example.org', 1]]),
     check: () => { checks++; }, close: async () => { proxyCloses++; } };
   const renderer = await openPublicWebpage({ newContext: async options => { contextOptions = options; return context; } }, 'https://github.com/start#page',
     { proxyFactory: async () => proxy, wait_ms: 0 });
@@ -179,7 +184,14 @@ console.log('Native browser proxy: streaming, arbitrary MIME/method/body, header
     assert.equal(renderer.page.url(), 'https://github.com/start#page');
     const snapshot = await renderer.snapshot(); assert.equal(snapshot.image.toString(), 'actual synthetic pixels');
     assert.deepEqual(snapshot.blocked_hosts, [{ host: 'blocked.example', code: 'WEB_DOMAIN_NOT_ALLOWED' }]);
+    assert.deepEqual(snapshot.pending_hosts, ['verification.example.org']);
+    assert.match(snapshot.access_guidance, /does not prove website verification/);
     const text = await renderer.readText(0, 1000); assert.equal(text.text, 'dynamic text'); assert.deepEqual(text.links, []);
+    assert.deepEqual(text.pending_hosts, snapshot.pending_hosts); assert.deepEqual(text.blocked_hosts, snapshot.blocked_hosts);
+    assert.equal(text.access_guidance, snapshot.access_guidance);
+    proxy.approvals.clear();
+    assert.deepEqual((await renderer.snapshot()).pending_hosts, []);
+    assert.deepEqual((await renderer.readText(0, 1000)).pending_hosts, []);
     await renderer.navigate('https://github.com/next', 0); assert.equal(contextCloses, 0); assert.equal(navigations, 2);
     const main = renderer.page, popup = makePage(); context.emit('page', popup);
     assert.equal(renderer.page, popup); assert.equal(main.isClosed(), false);
