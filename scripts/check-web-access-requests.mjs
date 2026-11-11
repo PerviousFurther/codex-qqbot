@@ -236,6 +236,37 @@ try {
     await owner.request(expiredHost, options); now += 600001;
     assert.equal((await owner.status(expiredHost, options.checkAccess)).status, 'expired');
   } finally { active = true; await fakeWeb.close(); await openTurn.close(); }
+  // A browser remains alive after the initial operation. Later resource reviews
+  // must use live IPC/budgets, and the next observation must join that gate.
+  const chainTurn = bridge.bind({ id: 'chain-token', webDomainRequest: (value, signal, { operation = 'request', timeoutMs } = {}) => {
+    const checkAccess = async () => { if (signal?.aborted || !active) throw new Error('REPLY_TURN_EXPIRED'); };
+    if (operation === 'wait') return owner.wait(value, { checkAccess, signal, timeoutMs });
+    return operation === 'status' ? owner.status(value, checkAccess) : owner.request(value, { ...options, checkAccess });
+  } });
+  let resourceOptions, resourceGate, samples = 0;
+  const chainWeb = new WebSession({ eventSocket: bridge.path,
+    watch: async () => ({ check: async () => {}, assertActive() {}, close: async () => {} }),
+    requestDomain: (value, token, signal) => client.wait(value, token, signal),
+    launch: async () => ({ isConnected: () => true, close: async () => {} }),
+    open: async (_browser, url, opts) => {
+      resourceOptions = opts;
+      return { page: { url: () => url }, snapshot: async () => { samples++; return { url }; }, close: async () => {},
+        waitApprovals: async () => { if (resourceGate) await resourceGate; } };
+    },
+  });
+  try {
+    const initial = chainWeb.openPage('chain-token', { url: 'https://chain-main.approval-example.org/' });
+    await decide('chain-main.approval-example.org', 'allow'); await initial;
+    // Trigger the second host between operations, after the first budget closed.
+    resourceGate = authorizePublicURL('https://chain-resource.approval-example.org/', resourceOptions);
+    await until(async () => (await owner.read()).requests.some(item => item.host === 'chain-resource.approval-example.org'));
+    let observed = false;
+    const observing = chainWeb.snapshot('chain-token').then(value => { observed = true; return value; });
+    await delay(10); assert.equal(observed, false); assert.equal(samples, 1);
+    await decide('chain-resource.approval-example.org', 'allow');
+    await observing; assert.equal(observed, true); assert.equal(samples, 2);
+    assert.equal(validatePublicURL('https://chain-resource.approval-example.org/').hostname, 'chain-resource.approval-example.org');
+  } finally { await chainWeb.close(); await chainTurn.close(); }
   // Approval waiting does not consume active-work time, but concurrent waits
   // share an aggregate wait deadline and cancellation remains observable.
   const pausedBudget = new WebOperationBudget(10, undefined, 1000);

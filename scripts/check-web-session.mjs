@@ -571,7 +571,7 @@ for (const original of [new Error('IMAGE_TOO_LARGE'),
     });
     renderer = await openPublicWebpage({ newContext: async options => {
       assert.deepEqual(options.storageState.cookies, [cookie]); return context;
-    } }, undefined, { proxyFactory: async () => ({ options: {}, check() {}, failures: new Map(), close: async () => {} }), wait_ms: 0, cookies: [cookie], loadCookies: () => jar.load(), saveCookies: (next, previous) => jar.save(next, previous) });
+    } }, undefined, { proxyFactory: async () => ({ options: {}, check() {}, waitApprovals: async () => false, failures: new Map(), close: async () => {} }), wait_ms: 0, cookies: [cookie], loadCookies: () => jar.load(), saveCookies: (next, previous) => jar.save(next, previous) });
     const renewed = { ...cookie, value: 'new' };
     await jar.save([renewed], [cookie]);
     await renderer.syncCookies();

@@ -45,7 +45,7 @@ let resolutions = 0, connects = 0, releaseReview;
 const abort = new AbortController();
 const gateway = await openWebProxy({ signal: abort.signal,
   requestDomain: async (host, signal) => {
-    if (!['native-review.example.org', 'native-followup.example.org', 'native-cancel.example.org'].includes(host)) return 'denied';
+    if (!['native-review.example.org', 'native-followup.example.org', 'native-chain.example.org', 'native-cancel.example.org'].includes(host)) return 'denied';
     return new Promise((accept, fail) => {
       const cancel = () => fail(new Error('WEB_APPROVAL_CANCELLED'));
       signal.addEventListener('abort', cancel, { once: true });
@@ -63,6 +63,7 @@ try {
   const first = request('/stream'); first.end(); const [response] = await once(first, 'response');
   assert.equal(response.headers['x-native-header'], 'preserved');
   const [chunk] = await once(response, 'data'); assert.equal(chunk.toString(), 'first');
+  assert.equal(await gateway.waitApprovals(), false); // An open stream is not an approval gate.
   const end = once(response, 'end'); response.resume(); finishStream(); await end;
   const post = request('/large', { method: 'PATCH', headers: { 'content-type': 'application/x-custom' } }); post.end(Buffer.alloc(100000, 66));
   const [large] = await once(post, 'response'); let bytes = 0; for await (const chunk of large) bytes += chunk.length;
@@ -99,12 +100,14 @@ try {
     reviewing.end('one submission');
     for (let attempt = 0; !releaseReview && attempt < 100; attempt++) await new Promise(resolve => setImmediate(resolve));
     assert(releaseReview); assert.equal(resolutions, beforeReview); assert.equal(received.length, beforeSubmit);
-    assert.deepEqual([...gateway.approvals.keys()], ['native-review.example.org']);
+    let approvalFinished = false;
+    const approvalWait = gateway.waitApprovals().then(() => { approvalFinished = true; });
+    await new Promise(resolve => setImmediate(resolve)); assert.equal(approvalFinished, false);
     await writeFile(path, JSON.stringify({ version: 1, approved: ['native-grant.example.org', 'native-review.example.org'], requests: [] }));
     releaseReview('approved'); releaseReview = undefined;
     const [reviewed] = await once(reviewing, 'response'); for await (const _chunk of reviewed) { /* drain synthetic response */ }
     assert.equal(received.length, beforeSubmit + 1); assert.equal(received.at(-1).body.toString(), 'one submission');
-    assert.equal(gateway.approvals.size, 0);
+    await approvalWait; assert.equal(approvalFinished, true);
     // Approval must not open the rest of this browser context to new hosts.
     // Exercise both HTTP requests and HTTPS/WSS CONNECT at the transport boundary.
     for (const host of ['child.native-review.example.org', 'native-other.example.org']) {
@@ -121,14 +124,36 @@ try {
       const result = once(next, 'connect'); next.end();
       for (let attempt = 0; !releaseReview && attempt < 100; attempt++) await new Promise(resolve => setImmediate(resolve));
       assert(releaseReview); assert.equal(resolutions, beforeDNS); assert.equal(connects, beforeConnect);
-      assert.deepEqual([...gateway.approvals.keys()], ['native-followup.example.org']);
+      const held = assert.rejects(gateway.waitApprovals(), outcome === 'denied' ? /WEB_APPROVAL_DENIED/ : /WEB_DOMAIN_NOT_ALLOWED/);
       // Even an "approved" callback cannot substitute for a persisted host grant.
       releaseReview(outcome); releaseReview = undefined;
       const [blocked, socket] = await result;
       assert.equal(blocked.statusCode, 403); socket.destroy();
-      assert.equal(gateway.approvals.size, 0);
+      await held;
       assert.equal(resolutions, beforeDNS); assert.equal(connects, beforeConnect);
     }
+    // A later gate joins the same in-flight wait; approval of A cannot release B.
+    const connectReview = host => {
+      const next = http.request({ hostname: proxyURL.hostname, port: proxyURL.port, method: 'CONNECT',
+        path: `${host}:${echo.address().port}`, headers: { 'proxy-authorization': auth } });
+      const connected = once(next, 'connect'); next.end(); return connected;
+    };
+    const firstGate = connectReview('native-followup.example.org');
+    for (let attempt = 0; !releaseReview && attempt < 100; attempt++) await new Promise(resolve => setImmediate(resolve));
+    assert(releaseReview); const allowFirst = releaseReview; releaseReview = undefined;
+    let chainFinished = false;
+    const chain = gateway.waitApprovals().then(() => { chainFinished = true; });
+    const secondGate = connectReview('native-chain.example.org');
+    for (let attempt = 0; !releaseReview && attempt < 100; attempt++) await new Promise(resolve => setImmediate(resolve));
+    assert(releaseReview); const allowSecond = releaseReview; releaseReview = undefined;
+    await writeFile(path, JSON.stringify({ version: 1, approved: ['native-grant.example.org', 'native-review.example.org',
+      'native-followup.example.org', 'native-chain.example.org'], requests: [] }));
+    allowFirst('approved');
+    const [firstResponse, firstSocket] = await firstGate; assert.equal(firstResponse.statusCode, 200); firstSocket.destroy();
+    assert.equal(chainFinished, false);
+    allowSecond('approved');
+    const [secondResponse, secondSocket] = await secondGate; assert.equal(secondResponse.statusCode, 200); secondSocket.destroy();
+    await chain; assert.equal(chainFinished, true);
     const revoked = once(granted, 'close'); granted.resume();
     await writeFile(path, JSON.stringify({ version: 1, approved: [], requests: [] }));
     assert.throws(() => gateway.check(), /WEB_DOMAIN_NOT_ALLOWED/); await revoked;
@@ -141,8 +166,9 @@ try {
   pendingApproval.on('error', () => {}); const requestClosed = once(pendingApproval, 'close').catch(() => {}); pendingApproval.end();
   for (let attempt = 0; !releaseReview && attempt < 100; attempt++) await new Promise(resolve => setImmediate(resolve));
   assert(releaseReview); assert.equal(resolutions, beforeCancel);
+  const cancelledWait = assert.rejects(gateway.waitApprovals(), /WEB_APPROVAL_CANCELLED/);
   const closed = once(tunnel, 'close'); const upgradedClosed = once(socket, 'close'); abort.abort();
-  tunnel.resume(); socket.resume(); await gateway.close(); await closed; await upgradedClosed; await requestClosed;
+  tunnel.resume(); socket.resume(); await gateway.close(); await closed; await upgradedClosed; await requestClosed; await cancelledWait;
 } finally {
   await gateway.close(); origin.closeAllConnections(); origin.close(); echo.close();
 }
@@ -153,7 +179,8 @@ console.log('Native browser proxy: streaming, arbitrary MIME/method/body, header
 {
   const { EventEmitter } = await import('node:events');
   const { openPublicWebpage } = await import('../lib/web-renderer.mjs');
-  let contextOptions, contextCloses = 0, proxyCloses = 0, checks = 0, navigations = 0;
+  let contextOptions, contextCloses = 0, proxyCloses = 0, checks = 0, navigations = 0, screenshots = 0, pixelVersion = 0;
+  let duringScreenshot;
   const context = new EventEmitter();
   const pages = [];
   const makePage = () => {
@@ -162,7 +189,12 @@ console.log('Native browser proxy: streaming, arbitrary MIME/method/body, header
       setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, waitForTimeout: async () => {},
       url: () => url, isClosed: () => closed,
       goto: async next => { navigations++; url = next; return {}; },
-      screenshot: async () => Buffer.from('actual synthetic pixels'),
+      screenshot: async () => {
+        screenshots++;
+        const pixels = Buffer.from(`actual synthetic pixels:${pixelVersion}`);
+        duringScreenshot?.(); duringScreenshot = undefined;
+        return pixels;
+      },
       evaluate: async (_fn, args) => args?.offset !== undefined
         ? { title: 'Rendered fixture', text: 'dynamic text'.slice(args.offset, args.offset + args.limit), offset: args.offset, nextOffset: null,
           links: [{ title: 'unsafe', url: 'https://user:secret@github.com/' }], images: [] }
@@ -173,8 +205,18 @@ console.log('Native browser proxy: streaming, arbitrary MIME/method/body, header
     pages.push(page); return page;
   };
   Object.assign(context, { newPage: async () => makePage(), close: async () => { contextCloses++; for (const page of pages) await page.close(); } });
+  const approvalGates = new Set();
+  const holdApproval = () => {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; }); approvalGates.add(gate);
+    return () => { approvalGates.delete(gate); release(); };
+  };
   const proxy = { options: { server: 'http://fixture.invalid' }, failures: new Map([['blocked.example', 'WEB_DOMAIN_NOT_ALLOWED']]),
-    approvals: new Map([['verification.example.org', 1]]),
+    waitApprovals: async () => {
+      let waited = false;
+      while (approvalGates.size) { waited = true; await Promise.all([...approvalGates]); }
+      return waited;
+    },
     check: () => { checks++; }, close: async () => { proxyCloses++; } };
   const renderer = await openPublicWebpage({ newContext: async options => { contextOptions = options; return context; } }, 'https://github.com/start#page',
     { proxyFactory: async () => proxy, wait_ms: 0 });
@@ -182,16 +224,29 @@ console.log('Native browser proxy: streaming, arbitrary MIME/method/body, header
     assert.equal(contextOptions.proxy.server, 'http://fixture.invalid');
     for (const key of ['serviceWorkers', 'javaScriptEnabled', 'reducedMotion']) assert(!(key in contextOptions));
     assert.equal(renderer.page.url(), 'https://github.com/start#page');
-    const snapshot = await renderer.snapshot(); assert.equal(snapshot.image.toString(), 'actual synthetic pixels');
+    // Main-host approval does not let an observation escape a subsequent gate.
+    const allowFirst = holdApproval(); let observed = false;
+    const observing = renderer.snapshot().then(result => { observed = true; return result; });
+    await new Promise(resolve => setImmediate(resolve)); assert.equal(observed, false); assert.equal(screenshots, 0);
+    const allowSecond = holdApproval(); allowFirst();
+    await new Promise(resolve => setImmediate(resolve)); assert.equal(observed, false); assert.equal(screenshots, 0);
+    allowSecond();
+    const snapshot = await observing; assert.equal(snapshot.image.toString(), 'actual synthetic pixels:0');
     assert.deepEqual(snapshot.blocked_hosts, [{ host: 'blocked.example', code: 'WEB_DOMAIN_NOT_ALLOWED' }]);
-    assert.deepEqual(snapshot.pending_hosts, ['verification.example.org']);
-    assert.match(snapshot.access_guidance, /does not prove website verification/);
     const text = await renderer.readText(0, 1000); assert.equal(text.text, 'dynamic text'); assert.deepEqual(text.links, []);
-    assert.deepEqual(text.pending_hosts, snapshot.pending_hosts); assert.deepEqual(text.blocked_hosts, snapshot.blocked_hosts);
-    assert.equal(text.access_guidance, snapshot.access_guidance);
-    proxy.approvals.clear();
-    assert.deepEqual((await renderer.snapshot()).pending_hosts, []);
-    assert.deepEqual((await renderer.readText(0, 1000)).pending_hosts, []);
+    assert.deepEqual(text.blocked_hosts, snapshot.blocked_hosts);
+    const allowText = holdApproval(); let read = false;
+    const reading = renderer.readText(0, 1000).then(result => { read = true; return result; });
+    await new Promise(resolve => setImmediate(resolve)); assert.equal(read, false);
+    allowText(); await reading;
+    let allowDuring;
+    duringScreenshot = () => { allowDuring = holdApproval(); };
+    const beforeRefresh = screenshots;
+    const refreshing = renderer.snapshot();
+    for (let attempt = 0; !allowDuring && attempt < 100; attempt++) await new Promise(resolve => setImmediate(resolve));
+    assert(allowDuring); pixelVersion = 1; allowDuring();
+    assert.equal((await refreshing).image.toString(), 'actual synthetic pixels:1');
+    assert.equal(screenshots, beforeRefresh + 2);
     await renderer.navigate('https://github.com/next', 0); assert.equal(contextCloses, 0); assert.equal(navigations, 2);
     const main = renderer.page, popup = makePage(); context.emit('page', popup);
     assert.equal(renderer.page, popup); assert.equal(main.isClosed(), false);
