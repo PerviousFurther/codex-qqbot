@@ -1,11 +1,11 @@
 // Offline only: disposable files and fake model/transport; never reads runtime chats.
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, symlink, link, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, symlink, link } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../lib/store.mjs';
 import { WorkspaceFiles } from '../lib/workspace-files.mjs';
-import { MemoryFiles, MEMORY_INSTRUCTIONS } from '../lib/memory-files.mjs';
+import { MemoryFiles } from '../lib/memory-files.mjs';
 import { toolApprovals } from '../lib/tool-policy.mjs';
 import { registerFileTools } from '../lib/tools/files.mjs';
 import { VideoController } from '../lib/controller.mjs';
@@ -19,16 +19,7 @@ try {
     observedAt: new Date().toISOString() };
   await store.write(join(root, 'groups', `${id}.json`), group);
   const a = new MemoryFiles(store, scope); const b = new MemoryFiles(store, 'c2c:admin');
-  assert.deepEqual((await a.list()).files.map(row => row.name), ['AGENTS.md']);
-  assert.equal(await readFile(join(root, 'memory', 'AGENTS.md'), 'utf8'), MEMORY_INSTRUCTIONS);
-  // Existing seeded guides remain byte-for-byte intact; model/operator reads
-  // use the current shipped memory guidance through the normal file boundary.
-  const oldGuide = '# Old guide\nOnly formal public notes.\n';
-  await writeFile(join(root, 'memory', 'AGENTS.md'), oldGuide);
-  assert.equal(await a.readText('AGENTS.md'), MEMORY_INSTRUCTIONS);
-  assert.equal((await b.read('AGENTS.md')).content, MEMORY_INSTRUCTIONS);
-  assert.equal(await readFile(join(root, 'memory', 'AGENTS.md'), 'utf8'), oldGuide);
-  assert.equal((await a.list()).files.find(file => file.name === 'AGENTS.md').bytes, Buffer.byteLength(MEMORY_INSTRUCTIONS));
+  assert.deepEqual((await a.list()).files, []);
   await a.write('group-experiences.md', '# Group recollections\nAster joked about being a dragon. Aster is a conversational alias, not a verified identity.\n');
   assert((await b.read('group-experiences.md')).content.includes('Aster joked'));
   await a.write('knowledge.md', '# Useful public knowledge');
@@ -40,7 +31,6 @@ try {
   await assert.rejects(a.read('local.md'), /ENOENT/);
   await WorkspaceFiles.clear(store, scope);
   assert.equal((await a.read('knowledge.md')).content, 'corrected');
-  assert.throws(() => a.write('AGENTS.md', 'change', true), /MEMORY_GUIDE_READ_ONLY/);
   for (const name of ['../escape.md', '/memory/escape.md', '.hidden.md', 'code.js']) {
     assert.throws(() => a.write(name, 'data'), /WORKSPACE_NAME_INVALID|MEMORY_MARKDOWN_REQUIRED/);
   }

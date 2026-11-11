@@ -180,7 +180,6 @@ try {
   await assert.rejects(files.save({ name: 'denied.mp4', attachment_id: '1'.repeat(32),
     context_chat: `chat:${randomUUID()}`, turn_id: randomUUID() }), /CONTEXT_TARGET_UNAVAILABLE/);
   await files.save({ area: 'memory', name: 'public.md', text: 'public note' });
-  await assert.rejects(files.save({ area: 'memory', name: 'AGENTS.md', text: 'replace', overwrite: true }), /MEMORY_GUIDE_READ_ONLY/);
   await assert.rejects(files.save({ area: 'memory', name: 'private.md', attachment_id: '1'.repeat(32) }), /MEMORY_GENERATED/);
   await assert.rejects(files.save({ name: '../escape', text: 'x' }), /WORKSPACE_NAME_INVALID/);
   await assert.rejects(files.save({ name: 'fake.png', text: 'not pixels' }), /FILE_TEXT_REQUIRED/);
@@ -287,5 +286,5 @@ try {
   const encoded = await native.encode(input, { format: 'video' }); assert.equal(starts, 0);
   for await (const _ of encoded.stream) {} assert.equal(starts, 1); assert.equal(stopped, 1); assert(args.includes('400k'));
   duration = 16; await assert.rejects(native.encode(input, { format: 'gif' }), /FILE_GIF_DURATION_LIMIT/); assert.equal(starts, 1);
-  console.log('Offline file checks passed: streamed validation, atomic overwrite/cancellation/concurrent creation, scope/guide guards, QQ preservation/conversion, temporary browser assets, saved media sends, schema/policy/feedback and synthetic encoder limits.');
+  console.log('Offline file checks passed: streamed validation, atomic overwrite/cancellation/concurrent creation, scope guards, QQ preservation/conversion, temporary browser assets, saved media sends, schema/policy/feedback and synthetic encoder limits.');
 } finally { await rm(root, { recursive: true, force: true }); }

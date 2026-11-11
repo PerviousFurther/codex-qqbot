@@ -43,9 +43,12 @@ try {
   const groupExport = await handle(select(groupView, '导出完整 TXT'));
   const sharedList = await handle('/files shared');
   assert(select(sharedList, 'knowledge.md'));
-  const guide = await handle(select(sharedList, 'AGENTS.md'));
-  assert(!buttons(guide).some(button => button.label === '删除文件'));
-  assert.throws(() => shared.remove('AGENTS.md', ''), /MEMORY_GUIDE_READ_ONLY/);
+  const sharedView = await handle(select(sharedList, 'knowledge.md'));
+  assert(sharedView.text.includes('shared public note'));
+  const pendingShared = await handle(select(sharedView, '删除文件'));
+  assert.equal(await shared.readText('knowledge.md'), 'shared public note');
+  await handle(select(pendingShared, '确认删除'));
+  await assert.rejects(shared.readText('knowledge.md'), /ENOENT/);
   let list = await handle('/files current'); let found; const visited = [];
   do {
     validateControls(list.buttons);
@@ -168,5 +171,5 @@ try {
   controller.admins = ['operator'];
   await assert.rejects(delivery.send(admin, { file }), /ADMIN_ACCESS_REVOKED/);
   assert.equal(outgoing.length, 8);
-  console.log('Offline file-management checks passed: private admin access, scope isolation, pagination/full TXT, protected guide, confirmed deletion, unlimited file/image counts, scoped media viewing/deletion and export upload revocation.');
+  console.log('Offline file-management checks passed: private admin access, scope isolation, pagination/full TXT, shared-note reads/deletion, confirmed deletion, unlimited file/image counts, scoped media viewing/deletion and export upload revocation.');
 } finally { await controller?.close(); await rm(root, { recursive: true, force: true }); }

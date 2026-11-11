@@ -1,6 +1,14 @@
 # Current handoff
 
-## Editable system prompt and separate persona (2026-11-11; deployment pending)
+## Retired shared-memory guide cleanup (2026-11-11; deployment pending)
+
+Removed lib/memory/AGENTS.md and MemoryFiles guide seeding, shipped-text substitution, effective-size overrides and filename-specific write/delete guards. File-management menus and file-tool descriptions no longer carry guide-only branches. MemoryFiles retains shared-directory selection and Markdown validation, reusing WorkspaceFiles for normal authorized operations. The editable system prompt is the behavior owner. Existing notes/guide files are not automatically deleted or rewritten: AGENTS.md in shared storage now reads its actual bytes and may be explicitly edited or removed as an ordinary untrusted Markdown note. Such edits do not change model instructions. System-prompt state, persona, authorization, schedules and saved stops are unchanged.
+
+Validation: five offline checkpoints passed (shared memory/public history, files, file management, MCP codecs and Codex lifecycle), plus changed-module syntax/import and whitespace checks. Obsolete guide-specific checks were removed; current fixtures retain empty initial shared storage, ordinary cross-chat note reads, guarded paths/limits, administrator-only pages and explicit shared-note deletion confirmation. No model/QQ/browser call, runtime-data read/mutation, cleanup or service restart was performed. The user deploys from `/home/YUE___/llm-bot` with `docker compose up -d --build bot --no-deps`.
+
+## Editable system prompt and separate persona (2026-11-11; deployed by operator)
+
+The operator supplied a successful application build/recreate/start result after 7f545e1. Pre-existing working-tree changes were also built; no independent live model/QQ validation was performed.
 
 Consolidated conversation/reply/research/memory/public-content behavior in lib/system-prompt.md. Removed agent-instructions.mjs/content-workflow.mjs and separate reply/turn/group/scheduled behavior injection. The memory guide remains protected file documentation, without automatic prompt injection or changes to stored notes. Tools retain operation/protocol descriptions; runtime input supplies messages and capability metadata. SystemPromptSettings owns global system-prompt.json and private-administrator /system-prompt view/set/reset pages linked from settings. Edits replace the full prompt, preserve newlines/spacing after credential redaction and reject empty/invalid/over-64-KiB text. Saved custom prompts survive restart and record cleanup; reset selects the shipped default. Each next turn uses exactly the selected system prompt plus persona, refreshing an idle process and resuming its checkpoint when either changes. Active work, grants, schedules and stops remain intact; executable authorization, tool policy and final-output checks are unchanged.
 
