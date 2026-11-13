@@ -48,18 +48,29 @@ try {
   assert.throws(() => validatePublicURL(`https://${host}/public`), /WEB_DOMAIN_NOT_ALLOWED/);
   const pending = await owner.request(host, options);
   assert.equal(pending.status, 'pending'); assert.equal(notices.length, 1);
-  assert.equal((await owner.request(host, options)).status, 'pending'); assert.equal(notices.length, 1);
+  assert.equal((await owner.request(host, { ...options, requestId: 'next-turn' })).status, 'pending');
+  assert.equal(notices.length, 2);
+  assert.notEqual(notices[0].requestId, notices[1].requestId);
   const first = (await owner.read()).requests.find(item => item.host === host);
-  assert(notices[0].buttons.rows[0][0].command.includes(first.id));
+  assert.equal(notices[0].buttons.rows[0][0].command, `/web-access allow https://${host}/`);
   assert(!JSON.stringify(await owner.read()).includes('fixture-admin'));
-  await assert.rejects(owner.handle('c2c:ordinary', `/web-access allow ${first.id}`), /ADMIN_ACCESS_REVOKED/);
-  await assert.rejects(owner.handle('group:fixture-admin', `/web-access allow ${first.id}`), /ADMIN_ACCESS_REVOKED/);
+  await assert.rejects(owner.handle('c2c:ordinary', `/web-access allow ${first.host}`), /ADMIN_ACCESS_REVOKED/);
+  await assert.rejects(owner.handle('group:fixture-admin', `/web-access allow ${first.host}`), /ADMIN_ACCESS_REVOKED/);
   const commands = new BotCommands(controller); const replies = [];
-  await commands.dispatch({ text: `/web-access allow ${first.id}`, who: { private: false, admin: true, scope: 'group:fixture-admin' }, reply: async value => replies.push(value) });
+  await commands.dispatch({ text: `/web-access allow ${first.host}`, who: { private: false, admin: true, scope: 'group:fixture-admin' }, reply: async value => replies.push(value) });
   assert.equal((await owner.read()).approved.length, 0); assert.equal(replies.length, 0);
+  for (const destination of ['https://user@' + host, `https://${host}:443/`, `https://${host}/path`,
+    `https://${host}/?token=fixture`, `https://${host}/#fragment`, '127.0.0.1', first.id]) {
+    await owner.handle('c2c:fixture-admin', `/web-access allow ${destination}`);
+    assert.equal((await owner.read()).approved.length, 0);
+  }
+  const view = await owner.handle('c2c:fixture-admin', `/web-access view https://${host}/`);
+  assert.equal(view.buttons.rows[0][0].command, `/web-access allow https://${host}/`);
+  await owner.handle('c2c:fixture-admin', '/web-access allow unrequested.approval-example.org');
+  assert.equal((await owner.read()).approved.length, 0);
   const menu = await controller.groupCommands.prepare(notices[0].buttons);
   const allow = menu.rows[0][0].command;
-  assert.equal(allow, `/web-access allow ${first.id}`);
+  assert.equal(allow, `/web-access allow https://${first.host}/`);
   await commands.dispatch({ text: allow, who: { private: true, admin: true, scope: 'c2c:fixture-admin' }, reply: async value => replies.push(value) });
   assert.equal(validatePublicURL(`https://${host}/public`).hostname, host);
   assert.throws(() => validatePublicURL(`https://sub.${host}/`), /WEB_DOMAIN_NOT_ALLOWED/);
@@ -67,7 +78,7 @@ try {
   // A separate acquisition process consumes the same persisted exact-host grant.
   const child = `import {configureWebAccess} from ${JSON.stringify(new URL('../lib/web-access-policy.mjs', import.meta.url).href)}; import {validatePublicURL} from ${JSON.stringify(new URL('../lib/public-resource.mjs', import.meta.url).href)}; configureWebAccess(process.argv[1]); console.log(validatePublicURL(process.argv[2]).hostname);`;
   assert.equal(execFileSync(process.execPath, ['--input-type=module', '-e', child, root, `https://${host}/`], { encoding: 'utf8' }).trim(), host);
-  await owner.handle('c2c:fixture-admin', `/web-access deny ${first.id}`);
+  await owner.handle('c2c:fixture-admin', `/web-access deny ${first.host}`);
   assert((await owner.read()).approved.includes(host));
   await owner.handle('c2c:fixture-admin', `/web-access remove ${host}`);
   assert.throws(() => validatePublicURL(`https://${host}/`), /WEB_DOMAIN_NOT_ALLOWED/);
@@ -77,21 +88,21 @@ try {
   assert.equal(notices.length, beforeAdult);
   await owner.request(host, options);
   let record = (await owner.read()).requests.find(item => item.host === host);
-  await owner.handle('c2c:fixture-admin', `/web-access deny ${record.id}`);
+  await owner.handle('c2c:fixture-admin', `/web-access deny ${record.host}`);
   const rejectedCount = notices.length;
   assert.equal((await owner.request(host, options)).status, 'denied'); assert.equal(notices.length, rejectedCount);
   now += 3600001;
   await owner.request(host, options);
   record = (await owner.read()).requests.find(item => item.host === host);
   now += 600001;
-  await owner.handle('c2c:fixture-admin', `/web-access allow ${record.id}`);
+  await owner.handle('c2c:fixture-admin', `/web-access allow ${record.host}`);
   assert(!(await owner.read()).approved.includes(host));
   active = false;
   await assert.rejects(owner.request('revoked.approval-example.org', options), /REPLY_TURN_EXPIRED/);
   active = true;
   await owner.request('race.approval-example.org', options);
   const race = (await owner.read()).requests.find(item => item.host.startsWith('race.'));
-  await Promise.all([owner.handle('c2c:fixture-admin', `/web-access allow ${race.id}`), owner.handle('c2c:fixture-admin', `/web-access deny ${race.id}`)]);
+  await Promise.all([owner.handle('c2c:fixture-admin', `/web-access allow ${race.host}`), owner.handle('c2c:fixture-admin', `/web-access deny ${race.host}`)]);
   assert((await owner.read()).approved.includes(race.host));
   const originalWrite = store.write.bind(store); let fail = true;
   store.write = async (...args) => { if (fail) { fail = false; throw new Error('FIXTURE_WRITE_FAILED'); } return originalWrite(...args); };
@@ -160,8 +171,34 @@ try {
   const decide = async (host, decision) => {
     await until(async () => (await owner.read()).requests.some(item => item.host === host && item.status === 'pending'));
     const record = (await owner.read()).requests.find(item => item.host === host);
-    await owner.handle('c2c:fixture-admin', `/web-access ${decision} ${record.id}`);
+    await owner.handle('c2c:fixture-admin', `/web-access ${decision} ${record.host}`);
   };
+  // A held notification or approval waiter must not own the state-write queue.
+  // Process two decisions through actual command dispatch before releasing it.
+  const normalNotifier = controller.notifyAdmins;
+  let releaseNotice;
+  const noticeHeld = new Promise(resolve => { releaseNotice = resolve; });
+  let noticeStarted = false;
+  controller.notifyAdmins = async report => {
+    await report.beforeSend();
+    if (report.text.includes('lock-first.approval-example.org')) {
+      noticeStarted = true; await noticeHeld;
+    }
+  };
+  const firstReview = owner.request('lock-first.approval-example.org', options);
+  try {
+    await until(() => noticeStarted);
+    const firstWait = owner.wait('lock-first.approval-example.org', {
+      checkAccess: options.checkAccess, signal: new AbortController().signal, timeoutMs: 1000 });
+    await commands.dispatch({ text: '/web-access allow https://lock-first.approval-example.org/',
+      who: { private: true, admin: true, scope: 'c2c:fixture-admin' }, reply: async () => {} });
+    assert.equal((await firstWait).status, 'approved');
+    const secondReview = await owner.request('lock-second.approval-example.org', options);
+    assert.equal(secondReview.status, 'pending');
+    await commands.dispatch({ text: '/web-access deny https://lock-second.approval-example.org/',
+      who: { private: true, admin: true, scope: 'c2c:fixture-admin' }, reply: async () => {} });
+    assert.equal((await owner.status('lock-second.approval-example.org', options.checkAccess)).status, 'denied');
+  } finally { releaseNotice(); await firstReview; controller.notifyAdmins = normalNotifier; }
   const sockets = [];
   let responseBody = Buffer.from('fixture');
   mock.method(dns, 'lookup', async () => [{ address: '8.8.8.8', family: 4 }]);
@@ -258,12 +295,16 @@ try {
     const initial = chainWeb.openPage('chain-token', { url: 'https://chain-main.approval-example.org/' });
     await decide('chain-main.approval-example.org', 'allow'); await initial;
     // Trigger the second host between operations, after the first budget closed.
-    resourceGate = authorizePublicURL('https://chain-resource.approval-example.org/', resourceOptions);
+    resourceGate = authorizePublicURL('https://chain-resource.approval-example.org/', resourceOptions)
+      .then(() => authorizePublicURL('https://chain-third.approval-example.org/', resourceOptions));
     await until(async () => (await owner.read()).requests.some(item => item.host === 'chain-resource.approval-example.org'));
     let observed = false;
     const observing = chainWeb.snapshot('chain-token').then(value => { observed = true; return value; });
     await delay(10); assert.equal(observed, false); assert.equal(samples, 1);
     await decide('chain-resource.approval-example.org', 'allow');
+    await until(async () => (await owner.read()).requests.some(item => item.host === 'chain-third.approval-example.org'));
+    assert.equal(observed, false); assert.equal(samples, 1);
+    await decide('chain-third.approval-example.org', 'allow');
     await observing; assert.equal(observed, true); assert.equal(samples, 2);
     assert.equal(validatePublicURL('https://chain-resource.approval-example.org/').hostname, 'chain-resource.approval-example.org');
   } finally { await chainWeb.close(); await chainTurn.close(); }
@@ -358,7 +399,7 @@ try {
         assert.equal(opts.signal.aborted, false);
         assert.equal((await approvalService.groupContext.batchStatus(approvalScope)).pendingCount, 1);
         const request = (await approvalService.webAccessRequests.read()).requests.find(item => item.host === pendingHost);
-        await approvalService.webAccessRequests.handle('c2c:fixture-admin', `/web-access allow ${request.id}`);
+        await approvalService.webAccessRequests.handle('c2c:fixture-admin', `/web-access allow ${request.host}`);
         assert.equal(await pending, 'approved');
         const input = await opts.onEvents();
         assert(input.events[0].data.messages.some(item => item.messageId === 'mention-during-approval'));
@@ -416,6 +457,21 @@ try {
   await notifications.send({ scope: 'group:fixture', reason: 'WEB_DOMAIN_APPROVAL', requestId: 'notice-one', text: 'Host: public.example.org', buttons: notices[0].buttons, beforeSend: options.checkAccess });
   assert.equal(sent.length, 2); assert(sent.every(item => item.scope === 'c2c:fixture-admin'));
   assert.equal(typeof sent[0].content, 'string'); assert(sent[1].content.buttons);
+  // Reused pending reviews announce once per source turn through the actual
+  // notification owner, rather than silently waiting on an earlier turn's prompt.
+  const savedNotifier = controller.notifyAdmins;
+  controller.notifyAdmins = report => notifications.send(report);
+  const reviewHost = 'reannounce.approval-example.org';
+  await owner.request(reviewHost, { ...options, requestId: 'review-turn-a' });
+  assert.equal(sent.length, 4);
+  await owner.request(reviewHost, { ...options, requestId: 'review-turn-a' });
+  assert.equal(sent.length, 4);
+  assert.equal((await owner.wait(reviewHost, { checkAccess: options.checkAccess,
+    signal: new AbortController().signal, timeoutMs: 10 })).status, 'timeout');
+  await owner.request(reviewHost, { ...options, requestId: 'review-turn-b' });
+  assert.equal(sent.length, 6);
+  assert.equal(sent[5].content.buttons.rows[0][0].command, `/web-access allow https://${reviewHost}/`);
+  controller.notifyAdmins = savedNotifier;
   sent.length = 0;
   delivery.send = async (scope, content, opts) => { await opts.beforeSend(); sent.push({ scope, content }); controller.admins = []; };
   await notifications.send({ scope: 'group:fixture', reason: 'WEB_DOMAIN_APPROVAL', requestId: 'notice-two', text: 'Host: public.example.org', buttons: notices[0].buttons });
@@ -424,5 +480,5 @@ try {
   assert(!JSON.stringify(events).includes('public.example.org'));
   const saved = await readFile(owner.path, 'utf8');
   assert(!saved.includes('fixture-admin')); assert(!saved.includes('https://'));
-  console.log('Web approvals: exact-host persistence/revocation, independent-process reads, private administrator commands, expiry/dedup, failure preservation, token/cap checks and guarded notifications, in-gate open/click waits, one-shot GET redirect continuation, approval denial/cancellation/revocation and aggregate wait budgets passed.');
+  console.log('Web approvals: exact-host persistence/revocation, independent-process reads, private administrator commands, expiry/dedup, failure preservation, token/cap checks and guarded per-turn review notifications, domain commands, nonblocking decision queues, three-host chains, in-gate open/click waits, one-shot GET redirect continuation, approval denial/cancellation/revocation and aggregate wait budgets passed.');
 } finally { await bridge?.close(); await rm(root, { recursive: true, force: true }); }
