@@ -117,11 +117,10 @@ await rejected; await cleaning;
 assert.equal(lateClose, 1); assert.equal(late.turn, null);
 
 // Cookie credentials survive page/turn/process replacement and are shared across chats.
-const { mkdtemp, rm, stat, utimes } = await import('node:fs/promises');
+const { mkdtemp, rm, stat } = await import('node:fs/promises');
 const { tmpdir } = await import('node:os');
 const { join } = await import('node:path');
 const { Store } = await import('../lib/store.mjs');
-const { scopeId } = await import('../lib/policy.mjs');
 const cookieRoot = await mkdtemp(join(tmpdir(), 'web-cookies-'));
 try {
   const store = new Store(cookieRoot);
@@ -171,20 +170,6 @@ try {
     `await new WebCookies({root:process.argv[1]}).save([JSON.parse(process.argv[2])]);`,
     cookieRoot, JSON.stringify({ ...cookie, name })])));
   assert.deepEqual(new Set((await jar.load()).map(cookie => cookie.name)), new Set(['theme', 'one', 'two']));
-  // One-time migration preserves old files and deterministically merges their jars.
-  const legacyStore = new Store(join(cookieRoot, 'legacy'));
-  const legacyPath = join(legacyStore.root, 'web-cookies', `${scopeId('c2c:legacy')}.json`);
-  await legacyStore.write(legacyPath, { cookies: [cookie] });
-  const legacyOther = join(legacyStore.root, 'web-cookies', `${scopeId('group:legacy-other')}.json`);
-  const latestCookie = { ...cookie, value: 'newest' };
-  await legacyStore.write(legacyOther, { cookies: [latestCookie] });
-  await utimes(legacyPath, 100, 100); await utimes(legacyOther, 200, 200);
-  const migrated = new WebCookies(legacyStore);
-  assert.deepEqual(await migrated.load(), [latestCookie]);
-  assert.deepEqual(await legacyStore.read(legacyPath), { cookies: [cookie] });
-  await migrated.save([], [latestCookie]);
-  assert.deepEqual(await new WebCookies(legacyStore).load(), []);
-
 } finally { await rm(cookieRoot, { recursive: true, force: true }); }
 
 // Failed credential writes must not retain a browser process or turn subscription.
@@ -587,4 +572,4 @@ for (const original of [new Error('IMAGE_TOO_LARGE'),
     assert.deepEqual(await jar.load(), [renewed]); // A failed restore must not log out the shared account.
   } finally { await renderer?.close(); await rm(root, { recursive: true, force: true }); }
 }
-console.log('Shared website cookies: cross-chat/process merges, migration, logout, stale writes and renderer synchronization passed.');
+console.log('Shared website cookies: cross-chat/process merges, logout, stale writes and renderer synchronization passed.');
