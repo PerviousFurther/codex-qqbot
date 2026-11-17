@@ -18,14 +18,18 @@ import { ChatContext } from '../lib/chat-context.mjs';
 import { ContextAccess } from '../lib/context-access.mjs';
 import { ReplyBridge } from '../lib/reply-bridge.mjs';
 import { randomUUID } from 'node:crypto';
+import { SnowLumaHttpClient } from '@snowluma/sdk';
 
 // Optional explicit offline check of a locally supplied patched gateway bundle.
 // Never acquire a bundle, contact QQ or inspect runtime state from this checkpoint.
 const bundleIndex = process.argv.indexOf('--snowluma-bundle');
+let gatewayFixture;
 if (bundleIndex >= 0) {
   assert(process.argv[bundleIndex + 1], 'Missing --snowluma-bundle path');
-  const { checkSnowLumaForwardDecoder } = await import('../deploy/patch-snowluma-forward.mjs');
-  checkSnowLumaForwardDecoder(await readFile(process.argv[bundleIndex + 1], 'utf8'));
+  const { checkSnowLumaForwardDecoder, snowLumaForwardFixture } = await import('../deploy/patch-snowluma-forward.mjs');
+  const source = await readFile(process.argv[bundleIndex + 1], 'utf8');
+  checkSnowLumaForwardDecoder(source);
+  gatewayFixture = snowLumaForwardFixture(source);
   console.log('Offline pinned gateway XML forward decoder/cache checks passed.');
 }
 
@@ -227,6 +231,78 @@ try {
       const beforeExpired = calls.length;
       assert.equal(page(await read({ id: next.id })).code, 'FORWARD_REFERENCE_UNAVAILABLE'); assert.equal(calls.length, beforeExpired);
       await assert.rejects(acquisition.read('group:sl~999999~777777', next.id, async () => {}), /SNOWLUMA_TARGET_MISMATCH/);
+
+      // Gateway XML -> attached-body cache -> OneBot -> actual SDK -> IPC ->
+      // canonical records -> model-visible detail/pixels. Default runs enforce
+      // the synthetic wire contract; --snowluma-bundle also executes the actual
+      // patched gateway decoder, collector and forward serializer before it.
+      const originalClient = channel.client.getForwardMessage;
+      try {
+        for (const prefix of ['', 'MultiMsg_']) {
+          const ids = Array.from({ length: 32 }, (_, index) =>
+            `00000000-0000-0000-0000-${String(index + 1).padStart(12, '0')}`);
+          const names = ids.map(id => prefix + id);
+          const decode = name => {
+            const xml = `<?xml version="1.0"?><msg serviceID="35" action="viewMultiMsg" m_fileName="${name}" m_resid=""><item><title>preview only</title></item></msg>`;
+            return gatewayFixture ? gatewayFixture.decode(xml) : { type: 'forward', resId: name, forwardUuid: name };
+          };
+          const outerKey = `PRIVATE_CHAIN_ROOT_${prefix || 'BARE'}`;
+          const nodes = index => [{ elements: [
+            { type: 'text', text: `CHAIN_FULL_BODY_${index}` },
+            ...(index < names.length ? [decode(names[index])] : [{ type: 'image', data: {
+              url: 'https://gchat.qpic.cn/chain-pixel?token=PRIVATE_TOKEN', file: 'chain.jpg',
+            } }]),
+          ] }];
+          const attached = new Map(ids.map((id, index) => [id, nodes(index + 1)]));
+          const layers = gatewayFixture ? gatewayFixture.collect(outerKey, nodes(0), attached)
+            : new Map([[outerKey, nodes(0)], ...names.map((name, index) => [name, nodes(index + 1)])]);
+          assert.equal(layers.size, names.length + 1);
+          const wireCalls = [];
+          const sdk = new SnowLumaHttpClient({ baseUrl: 'http://127.0.0.1:1/', accessToken: 'synthetic-token',
+            fetch: async (_url, init) => {
+              const request = JSON.parse(init.body);
+              assert.equal(request.action, 'get_forward_msg');
+              wireCalls.push(request.params.id);
+              const layer = layers.get(request.params.id);
+              assert(layer, 'Only returned, retained chain references may be acquired');
+              const messages = await Promise.all(layer.map(async node => ({ message: await Promise.all(node.elements.map(element =>
+                element.type === 'forward' ? gatewayFixture ? gatewayFixture.toSegment(element) : { type: 'forward', data: { id: element.resId } }
+                  : element.type === 'text' ? { type: 'text', data: { text: element.text } } : element)) })));
+              return new Response(JSON.stringify({ status: 'ok', retcode: 0, data: { messages } }), {
+                headers: { 'content-type': 'application/json' },
+              });
+            } });
+          channel.client.getForwardMessage = (...args) => sdk.getForwardMessage(...args);
+          const incoming = await snowMessage({ post_type: 'message', message_type: 'group', self_id: 123456,
+            user_id: 654321, group_id: 777777, message_id: nextId++,
+            message: [{ type: 'forward', data: { id: outerKey } }] }, '123456');
+          const stored = await records.capture(snowScope, incoming, null, true);
+          await read({ id: stored.messageId, include_images: false });
+          assert.equal(wireCalls.length, 0);
+          let selected = stored.components[0].messageId;
+          const beforeImages = fetches.length;
+          for (let index = 0; index <= names.length; index++) {
+            const result = await read({ id: selected, include_images: false });
+            assert(!result.isError, JSON.stringify(result));
+            const supplied = JSON.stringify(result);
+            assert(supplied.includes(`CHAIN_FULL_BODY_${index}`));
+            assert(!supplied.includes('PRIVATE_CHAIN_ROOT')); assert(!supplied.includes('PRIVATE_TOKEN'));
+            assert(!supplied.includes('gchat.qpic.cn')); assert(!supplied.includes('preview only'));
+            for (const name of names) assert(!supplied.includes(name));
+            assert.equal(wireCalls.length, index + 1); // No recursive SDK acquisition.
+            await read({ id: selected, include_images: false });
+            assert.equal(wireCalls.length, index + 1); // Retained body is reused.
+            if (index < names.length) {
+              const leaf = page(result).items[0].components.find(part => part.type === 'record_ref' && part.relation === 'forwarded');
+              assert(leaf); assert(!('components' in leaf)); selected = leaf.messageId;
+            }
+          }
+          assert.equal(fetches.length, beforeImages);
+          const imageResult = await read({ id: selected });
+          assert(imageResult.content.some(block => block.type === 'image' && block.data === pixels.toString('base64')));
+          assert.deepEqual(wireCalls, [outerKey, ...names]);
+        }
+      } finally { channel.client.getForwardMessage = originalClient; }
       next = await receive();
       let entered;
       const started = new Promise(resolve => { entered = resolve; });

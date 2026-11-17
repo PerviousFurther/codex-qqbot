@@ -19,7 +19,7 @@ export function patchSnowLumaForwardDecoder(source) {
 
 // Exercise the actual pure gateway decoder and attached-body cache collector.
 // Compression and protobuf decoding are outside this filename-recognition fix.
-export function checkSnowLumaForwardDecoder(source) {
+export function snowLumaForwardFixture(source) {
   const section = (start, end) => {
     const first = source.indexOf(start);
     const last = source.indexOf(end, first + start.length);
@@ -37,20 +37,29 @@ export function checkSnowLumaForwardDecoder(source) {
   vm.runInContext(xml + decoder, context, { timeout: 1000 });
   const cache = vm.runInContext('({' + collector + '})', context, { timeout: 1000 });
   cache.decodeMsgBodiesToNodes = body => body;
+  const codec = vm.runInContext('({' + section('\n\tforward: {\n\t\tasync toSegment', '\n\tmarkdown: {') + '})', context, { timeout: 1000 });
+  return {
+    decode: text => context.decodeRichMsgCard({ richMsg: { template1: text, serviceId: 35 } }, 10000).element,
+    collect: (root, nodes, attached) => cache.collectForwardLayers(root, nodes, attached),
+    toSegment: element => codec.forward.toSegment(element),
+  };
+}
+
+export function checkSnowLumaForwardDecoder(source) {
+  const { decode, collect } = snowLumaForwardFixture(source);
   const uuid = '12345678-1234-1234-1234-123456789abc';
   const xmlCard = name => `<msg serviceID="35" action="viewMultiMsg" m_fileName="${name}" m_resid=""><item><title>preview</title></item></msg>`;
-  const decode = text => context.decodeRichMsgCard({ richMsg: { template1: text, serviceId: 35 } }, 10000).element;
   for (const name of [uuid, 'MultiMsg_' + uuid]) {
     const element = decode(xmlCard(name));
     assert.equal(element.type, 'forward');
     assert.equal(element.resId, name);
     assert.equal(element.forwardUuid, name);
-    const layers = cache.collectForwardLayers('outer', [{ elements: [element] }], new Map([
+    const layers = collect('outer', [{ elements: [element] }], new Map([
       [uuid, [{ elements: [{ type: 'text', text: 'synthetic inner body' }] }]],
     ]));
     assert.equal(layers.get(name)[0].elements[0].text, 'synthetic inner body');
     // An absent attached body must never be reconstructed from the preview.
-    assert.equal(cache.collectForwardLayers('outer', [{ elements: [element] }], new Map()).size, 1);
+    assert.equal(collect('outer', [{ elements: [element] }], new Map()).size, 1);
   }
   for (const name of ['not-a-uuid', '../escape', 'https://example.com/', uuid + '-extra']) {
     assert.equal(decode(xmlCard(name)).type, 'xml');
