@@ -1,7 +1,7 @@
 import { snowMessage } from '../lib/snowluma-messages.mjs';
 // Offline: synthetic nested messages, disposable SQLite and fake QQ image bytes only.
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../lib/store.mjs';
@@ -18,6 +18,16 @@ import { ChatContext } from '../lib/chat-context.mjs';
 import { ContextAccess } from '../lib/context-access.mjs';
 import { ReplyBridge } from '../lib/reply-bridge.mjs';
 import { randomUUID } from 'node:crypto';
+
+// Optional explicit offline check of a locally supplied patched gateway bundle.
+// Never acquire a bundle, contact QQ or inspect runtime state from this checkpoint.
+const bundleIndex = process.argv.indexOf('--snowluma-bundle');
+if (bundleIndex >= 0) {
+  assert(process.argv[bundleIndex + 1], 'Missing --snowluma-bundle path');
+  const { checkSnowLumaForwardDecoder } = await import('../deploy/patch-snowluma-forward.mjs');
+  checkSnowLumaForwardDecoder(await readFile(process.argv[bundleIndex + 1], 'utf8'));
+  console.log('Offline pinned gateway XML forward decoder/cache checks passed.');
+}
 
 const root = await mkdtemp(join(tmpdir(), 'watch-message-images-'));
 const store = new Store(root), images = new MessageImages(store), records = new MessageRecords(store, images);

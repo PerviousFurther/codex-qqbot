@@ -1,5 +1,15 @@
 # Current handoff
 
+## Nested XML forward decoder deployment (2026-11-17)
+
+The user explicitly authorized deploying and testing the nested-forward fix. Compose now builds `llm-watch-video-snowluma:xml-forward-v1` with `deploy/Dockerfile.snowluma`, derived from the same pinned upstream manifest. The build checks the original runtime bundle hash, accepts bare UUID as well as `MultiMsg_UUID` XML forward filenames, and runs synthetic checks against the actual decoder and attached-body cache collector. Existing QQ volumes, login files, ports, resource/security settings and application mounts are unchanged. No dependencies are installed. The upstream Node binary retains its runtime capabilities; an ordinary temporary copy runs the patch during the build.
+
+From `/home/YUE___/llm-bot`, build with `docker compose build snowluma`. After obtaining an idle seal through the existing host maintenance lease, recreate only the gateway with `docker compose up -d --no-deps --no-build snowluma`, then release the lease and verify authenticated OneBot/application reconnection. Do not redeploy the application for this gateway-only change. Existing XML-only stored cards are not automatically rewritten; resend a forward after recovery to capture corrected references.
+
+Deployment: the gateway was recreated after an acknowledged idle seal; the application container was not restarted. The patched runtime hash is `6f0fb53e59cf29da95d041bdc0e3d2ae896cc2034055f1e7e8db5dec5d8cbd7e`. QQ discovered the retained account but remained at awaiting readiness, with the OneBot endpoint unavailable at the first live read attempt. The maintenance resume returned `failed` while reconnecting; its lease was released and saved permissions/features/stops were not changed. Live nested reads remain pending QQ readiness; no test messages, history searches, media downloads, record rewrites or cleanup were performed.
+
+Validation: image build and its pinned-source decoder/cache checks, gateway syntax, Compose configuration, offline content-codec and detail-image checks (including the optional actual-bundle decoder check) passed. Synthetic attached bodies are readable after the fix; absence of an attached body remains explicit. This does not yet prove the reported live forward includes its nested bodies.
+
 ## Deployment status and validation
 
 The operator supplied successful `docker compose up -d --build --no-deps bot` output after cf232ec on 2026-11-13: the application image built and its container was recreated/started. The build also included the existing working-tree changes. This startup observation supersedes older service-state observations in the host setup notes below; it does not establish live QQ/model/browser behavior. No service action was performed during this cleanup.

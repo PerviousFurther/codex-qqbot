@@ -1,0 +1,9 @@
+FROM motricseven7/snowluma@sha256:29536cd34e9c9c3f8a942be4e5cd6a17d366acd9b2096aa56b5863d024a80d23
+
+COPY patch-snowluma-forward.mjs /tmp/patch-snowluma-forward.mjs
+# The upstream Node executable has CAP_SYS_PTRACE, unavailable during builds.
+# A temporary ordinary copy runs the pure patch without changing runtime caps.
+RUN cp /usr/local/bin/node /tmp/patch-node \
+    && /tmp/patch-node /tmp/patch-snowluma-forward.mjs /app/runtime/index.mjs \
+    && /tmp/patch-node --check /app/runtime/index.mjs \
+    && rm /tmp/patch-node /tmp/patch-snowluma-forward.mjs

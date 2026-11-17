@@ -119,8 +119,11 @@ services:
         max-file: "3"
 
   snowluma:
-    # Upstream latest resolved on 2026-10-29; pin the multi-platform manifest.
-    image: motricseven7/snowluma@sha256:29536cd34e9c9c3f8a942be4e5cd6a17d366acd9b2096aa56b5863d024a80d23
+    # Derived from the same pinned upstream image with a checked decoder patch.
+    image: llm-watch-video-snowluma:xml-forward-v1
+    build:
+      context: ./deploy
+      dockerfile: Dockerfile.snowluma
     restart: unless-stopped
     shm_size: 1gb
     mem_limit: 1536m
