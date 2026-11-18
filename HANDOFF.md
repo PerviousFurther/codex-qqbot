@@ -36,6 +36,10 @@ docker compose up -d --build --no-deps bot
 
 The cookie-import cleanup requires this next build. Do not recreate the gateway for application-only updates. Preserve volumes, runtime records, credentials, models, grants, preferences, schedules and stopped tasks. Do not run broad Docker prune or remove shared host dependencies. cloudcli/cloudflared remain outside this application's update scope.
 
+## Notes and file storage paths
+
+Shared notes (`area=memory`) live in `WATCH_DATA_DIR/notes`; scoped workspace files (`area=workspace`) live in `WATCH_DATA_DIR/files/<scope-hash>` (host `runtime/state/notes` and `runtime/state/files/<scope-hash>`). Scoped and offline cleanup remove `files` and preserve `notes`. The former `memory` and `workspace` storage directories are no longer read or cleared; no automatic migration is provided. This deployment already runs these paths (included in the 2026-11-13 build), and metadata-only inspection found no old directories.
+
 ## Deployment ownership and locations
 
 The user deploys and validates live QQ behavior. SnowLuma is the active transport; official QQBot integration is removed. Keep current-account administrator bindings explicit and never inherit retained OpenID grants. Existing data and credentials remain preserved.

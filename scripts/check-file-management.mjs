@@ -84,7 +84,7 @@ try {
   await handle(select(pendingAgain, '确认删除'));
   await assert.rejects(workspace.readText('中文文件.md'), /ENOENT/);
   await assert.rejects(exported.file.assertAccess(), /ENOENT/);
-  await symlink('/not/a/real/private/file', join(root, 'workspace', scopeId(admin), 'link.txt'));
+  await symlink('/not/a/real/private/file', join(root, 'files', scopeId(admin), 'link.txt'));
   await assert.rejects(workspace.readText('link.txt'));
 
   // Saved images no longer evict by count or aggregate bytes.

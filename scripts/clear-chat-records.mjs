@@ -50,7 +50,7 @@ if (hasState) {
     await store.write(path, { model: previous?.model ?? null, reasoningEffort: previous?.reasoningEffort ?? null, threadId: null, seen: [] });
     checkpoints++;
   }
-  for (const name of ['group-context', 'message-records', 'message-images', 'saved-images', 'workspace', 'reply-contacts.json', 'activity', 'runtime', 'diagnostics.json',
+  for (const name of ['group-context', 'message-records', 'message-images', 'saved-images', 'files', 'reply-contacts.json', 'activity', 'runtime', 'diagnostics.json',
     'qq-pair.log', 'qq-probe.json', 'qq-pair-challenge.json', 'qq-pair-session.json', 'qq-pair-status.json', 'probe']) {
     if (await removeChild(state, name)) stateAreas++;
   }

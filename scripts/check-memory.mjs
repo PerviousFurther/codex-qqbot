@@ -1,6 +1,6 @@
 // Offline only: disposable files and fake model/transport; never reads runtime chats.
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, symlink, link } from 'node:fs/promises';
+import { mkdtemp, rm, symlink, link, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../lib/store.mjs';
@@ -28,18 +28,23 @@ try {
   await b.write('knowledge.md', 'corrected', true);
   assert.equal((await a.read('knowledge.md')).content, 'corrected');
   await new WorkspaceFiles(store, scope).write('local.md', 'scoped');
+  assert.equal(await readFile(join(root, 'files', id, 'local.md'), 'utf8'), 'scoped');
+  const privateFiles = new WorkspaceFiles(store, 'c2c:admin');
+  await privateFiles.write('local.md', 'private scoped');
   await assert.rejects(a.read('local.md'), /ENOENT/);
   await WorkspaceFiles.clear(store, scope);
+  await assert.rejects(readFile(join(root, 'files', id, 'local.md')), /ENOENT/);
+  assert.equal(await privateFiles.readText('local.md'), 'private scoped');
   assert.equal((await a.read('knowledge.md')).content, 'corrected');
   for (const name of ['../escape.md', '/memory/escape.md', '.hidden.md', 'code.js']) {
     assert.throws(() => a.write(name, 'data'), /WORKSPACE_NAME_INVALID|MEMORY_MARKDOWN_REQUIRED/);
   }
   assert.throws(() => a.write('huge.md', 'x'.repeat(65537)), /WORKSPACE_FILE_TOO_LARGE/);
-  await symlink(join(root, 'memory', 'knowledge.md'), join(root, 'memory', 'symlink.md'));
+  await symlink(join(root, 'notes', 'knowledge.md'), join(root, 'notes', 'symlink.md'));
   await assert.rejects(a.read('symlink.md'));
-  await link(join(root, 'memory', 'knowledge.md'), join(root, 'memory', 'hardlink.md'));
+  await link(join(root, 'notes', 'knowledge.md'), join(root, 'notes', 'hardlink.md'));
   await assert.rejects(a.read('hardlink.md'), /WORKSPACE_REGULAR_FILE_REQUIRED/);
-  await rm(join(root, 'memory', 'hardlink.md'));
+  await rm(join(root, 'notes', 'hardlink.md'));
   group.allowed = false; await store.write(join(root, 'groups', `${id}.json`), group);
   await assert.rejects(a.list(), /GROUP_MESSAGES_DISABLED/);
   group.allowed = true; await store.write(join(root, 'groups', `${id}.json`), group);
