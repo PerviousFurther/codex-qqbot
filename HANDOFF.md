@@ -43,6 +43,7 @@ Source changes awaiting `docker compose up -d --build --no-deps bot` (applicatio
 - File publication passes `upload_file=true` after the stream upload, matching the pinned SDK helpers. Previously files and `/debug` TXT exports were archived as accepted without a visible chat file.
 - `send_file` jobs are conversation-owned background tasks in the main controller: they outlive the starting turn, are listed by the new `list_background_tasks` tool, report results as `background_task` inbox events and are interrupted (with a recorded cause) by stops, revocation, maintenance, departure and disconnects. The list is in memory only; restarting the service clears it without replaying anything.
 - Scheduled sharing turns emit the same run feedback as discussion batches under the source `toolMonitor` switch.
+- QQ image download failures now separate redirects (`IMAGE_REDIRECT_REJECTED`) from expiry/rejection and record the HTTP status, including inline `get_message_detail` preview failures (`mcp_image_failed`). Metadata-only inspection of the affected group showed failing JPEG and working PNG pointers share host, appid, rkey length and parameters; after deployment, reproduce one JPEG read and check `/debug` for the code and status before choosing a fix.
 
 Offline checks pass; no service was restarted and no live QQ/model/browser action was taken. The operator validates live file delivery (including `/debug`), cross-turn file notices and scheduled-sharing feedback after deployment.
 

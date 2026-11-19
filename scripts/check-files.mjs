@@ -12,6 +12,7 @@ import { TurnImages } from '../lib/turn-images.mjs';
 import { FileMediaEncoder } from '../lib/file-media-encoder.mjs';
 import { fileType } from '../lib/file-codecs.mjs';
 import { registerFileTools } from '../lib/tools/files.mjs';
+import { toolFailure } from '../lib/tools/register.mjs';
 import { toolPolicy } from '../lib/tool-policy.mjs';
 import { RequestUpdates } from '../lib/request-updates.mjs';
 import { resolveReplyMedia } from '../lib/reply-media.mjs';
@@ -155,8 +156,14 @@ try {
         return new Response(mp3, { headers: { 'content-length': String(mp3.length) } });
       };
       assert.deepEqual(await downloadQQMedia('https://gzc-download.ftn.qq.com/file', 64 * 1024 * 1024), mp3);
+      // Redirects are never followed and are distinguishable from expiry; only the bounded status is kept.
       globalThis.fetch = async () => new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/private' } });
-      await assert.rejects(downloadQQMedia('https://gzc-download.ftn.qq.com/file'), /IMAGE_UNAVAILABLE_OR_EXPIRED/);
+      await assert.rejects(downloadQQMedia('https://gzc-download.ftn.qq.com/file'), error => error.message === 'IMAGE_REDIRECT_REJECTED' && error.httpStatus === 302);
+      globalThis.fetch = async () => new Response('PRIVATE_BODY', { status: 403 });
+      await assert.rejects(downloadQQMedia('https://gzc-download.ftn.qq.com/file'), error => error.message === 'IMAGE_UNAVAILABLE_OR_EXPIRED' && error.httpStatus === 403);
+      const failure = toolFailure(Object.assign(new Error('IMAGE_REDIRECT_REJECTED'), { httpStatus: 302 })).content[0].single();
+      assert.deepEqual([failure.code, failure.http_status], ['IMAGE_REDIRECT_REJECTED', 302]);
+      assert.equal(toolFailure(Object.assign(new Error('OTHER_FAILURE'), { httpStatus: 302 })).content[0].single().http_status, undefined);
     } finally { globalThis.fetch = originalFetch; }
     assert(!isQQMediaUrl('https://gzc-download.ftn.qq.com/file'));
     for (const url of ['http://gzc-download.ftn.qq.com/file', 'https://user:secret@gzc-download.ftn.qq.com/file',

@@ -220,10 +220,18 @@ try {
   toolEvent('item/started', firstTool); toolEvent('item/started', secondTool);
   toolEvent('item/completed', { ...firstTool, result: { content: [{ type: 'text', text: 'BODY_SENTINEL' }] } });
   toolEvent('item/completed', { ...secondTool, result: { isError: true, content: [{ type: 'text', text: '{"ok":false,"code":"FRAME_TIMEOUT"}' }] } });
+  // Inline image-preview failures keep the tool successful but record fixed code and bounded status.
+  const detailTool = { type: 'mcpToolCall', server: 'video', tool: 'get_message_detail', id: 'detail-one' };
+  toolEvent('item/started', detailTool);
+  toolEvent('item/completed', { ...detailTool, result: { content: [{ type: 'text', text: JSON.stringify({ imageId: 'a'.repeat(32), error: 'IMAGE_REDIRECT_REJECTED', http_status: 302 }) },
+    { type: 'text', text: JSON.stringify({ imageId: 'b'.repeat(32), error: 'IMAGE_UNAVAILABLE_OR_EXPIRED', http_status: 9999 }) }] } });
+  assert.deepEqual(toolDiagnostics.filter(event => event.stage === 'mcp_image_failed').map(event => [event.tool, event.reason, event.httpStatus]),
+    [['get_message_detail', 'IMAGE_REDIRECT_REJECTED', 302], ['get_message_detail', 'IMAGE_UNAVAILABLE_OR_EXPIRED', undefined]]);
+  assert(toolDiagnostics.some(event => event.stage === 'mcp_completed' && event.tool === 'get_message_detail'));
   const searchTool = { type: 'webSearch', id: 'search-one', action: { type: 'search', query: 'QUERY_SENTINEL' } };
   toolEvent('item/started', searchTool); toolEvent('item/completed', { ...searchTool, status: 'completed' });
   toolEvent('item/started', { ...firstTool, id: 'pending-frame' });
-  assert.deepEqual(toolUpdates.filter(event => event.kind === 'tool-result').map(event => event.status), ['completed', 'failed', 'completed']);
+  assert.deepEqual(toolUpdates.filter(event => event.kind === 'tool-result').map(event => event.status), ['completed', 'failed', 'completed', 'completed']);
   assert(toolUpdates.filter(event => event.kind === 'tool-result').every(event => event.elapsedMs >= 0));
   assert(toolDiagnostics.some(event => event.stage === 'mcp_failed' && event.reason === 'FRAME_TIMEOUT' && event.elapsedMs >= 0));
   toolEvent('item/completed', { type: 'agentMessage', phase: 'commentary', text: 'COMMENTARY_SENTINEL' });
