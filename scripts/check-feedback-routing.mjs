@@ -128,11 +128,22 @@ try {
   mutation = async () => controller.groupAccess.update(id, value => { value.toolMonitor = false; });
   await feedback(report); assert.equal(sent.length, beforeDisabled);
   mutation = null;
-  await feedback({ ...report, text: '开始处理新消息。' }); assert.equal(sent.length, beforeDisabled);
+  await feedback({ ...report, text: '开始处理任务。' }); assert.equal(sent.length, beforeDisabled);
   await controller.groupAccess.update(id, value => { value.toolMonitor = true; });
   mutation = async () => controller.groupAccess.update(id, value => { value.taskBlocked = 'ADMIN_STOPPED'; });
   await feedback(report); assert.equal(sent.length, beforeDisabled); mutation = null;
   await controller.groupAccess.update(id, value => { delete value.taskBlocked; });
+  // The task kind selects the shared group reply gate: collection-only batches
+  // stay silent, while explicitly scheduled tasks do not require natural participation.
+  await controller.groupAccess.update(id, value => { value.engage = false; });
+  await notifier.send({ scope, requestId: 'batch-task', reason: 'TASK_FEEDBACK', text: report.text, feedback: true, taskKind: 'batch' });
+  assert.equal(sent.length, beforeDisabled);
+  await notifier.send({ scope, requestId: 'scheduled-task', reason: 'TASK_FEEDBACK', text: report.text, feedback: true, taskKind: 'scheduled' });
+  assert.equal(sent.length, beforeDisabled + 1); assert.equal(sent.at(-1).target.targetId, 'operator'); sent.pop();
+  await controller.groupAccess.update(id, value => { value.engage = true; value.listen = false; });
+  await notifier.send({ scope, requestId: 'scheduled-uncollected', reason: 'TASK_FEEDBACK', text: report.text, feedback: true, taskKind: 'scheduled' });
+  assert.equal(sent.length, beforeDisabled);
+  await controller.groupAccess.update(id, value => { value.listen = true; });
   mutation = async () => { controller.admins = []; };
   await feedback(report); assert.equal(sent.length, beforeDisabled); mutation = null; controller.admins = ['operator'];
   await feedback({ ...report, isActive: () => false }); assert.equal(sent.length, beforeDisabled);

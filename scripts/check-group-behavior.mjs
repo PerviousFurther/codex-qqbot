@@ -41,7 +41,7 @@ try {
   {
     // Scheduled private/group turns use the real controller, routing and delivery owners.
     const fixtureStore = new Store(join(root, 'scheduled-sharing'));
-    let now = Date.parse('2026-11-05T10:00:00+08:00'), calls = 0, ordinaryCalls = 0, phase = 'send', accepted = [], notices = [];
+    let now = Date.parse('2026-11-05T10:00:00+08:00'), calls = 0, ordinaryCalls = 0, phase = 'send', accepted = [], notices = [], feedbackReports = [];
     const timers = new Set();
     const clock = { setTimeout: (callback, delay) => { const timer = { callback, at: now + delay }; timers.add(timer); return timer; },
       clearTimeout: timer => timers.delete(timer) };
@@ -76,6 +76,10 @@ try {
           await task.scheduledSharing.handle('c2c:operator', '/sharing group:777777 off');
           await assert.rejects(options.onReply('must not send'), /REPLY_TURN_EXPIRED/);
         } else if (phase !== 'silent') {
+          if (phase === 'monitored') {
+            options.onUpdate({ kind: 'tool', name: 'read_webpage', arguments: 'ARGUMENT_SENTINEL' });
+            options.onUpdate({ kind: 'tool-result', name: 'read_webpage', status: 'completed', elapsedMs: 500, result: 'RESULT_SENTINEL' });
+          }
           await options.onReply('A public recommendation https://example.org/article');
         }
         if (phase === 'long') now += 300000;
@@ -84,7 +88,7 @@ try {
     task = new VideoController({ store: fixtureStore, admins: ['operator'], adapter });
     task.scheduledSharing = new ScheduledSharing(task, () => now, clock);
     task.groupScheduler.close(); // This fixture drives group batches explicitly, never via real timers.
-    task.notifyAdmins = async report => notices.push(report.reason);
+    task.notifyAdmins = async report => { notices.push(report.reason); if (report.reason === 'TASK_FEEDBACK') feedbackReports.push(report); };
     const delivery = new ChatDelivery({ diagnostics: new DeliveryDiagnostics(),
       assertCanContinue: () => {}, historyEpoch: scope => task.lane(scope).epoch,
       notifyAdmins: report => task.notifyAdmins(report),
@@ -182,6 +186,16 @@ try {
       assert.equal(timerFor(groupScope).at, now + 1200000); // Completion, never the start time.
       const beforeSilence = accepted.length;
       phase = 'silent'; await fire(groupScope); assert.equal(accepted.length, beforeSilence);
+      assert.equal(timerFor(groupScope).at, now + 1200000);
+      assert.equal(feedbackReports.length, 0); // The source monitor switch is off.
+      // Scheduled turns reuse the background-task monitor lifecycle; only the trigger differs.
+      await task.groupAccess.update(group.id, g => { g.toolMonitor = true; });
+      phase = 'monitored'; await fire(groupScope);
+      assert.deepEqual(feedbackReports.map(report => report.text),
+        ['开始处理任务。', '开始读取网页。', '读取网页已完成（用时 0.5 秒）。', '本次处理已结束。']);
+      assert(feedbackReports.every(report => report.scope === groupScope && report.taskKind === 'scheduled'));
+      assert(!JSON.stringify(feedbackReports).includes('SENTINEL'));
+      await task.groupAccess.update(group.id, g => { g.toolMonitor = false; }); feedbackReports.length = 0;
       assert.equal(timerFor(groupScope).at, now + 1200000);
       // Disconnect/restart arm fresh cooldowns; there is no overdue claim or catch-up work.
       task.transportReady = false; scheduler().suspend(); assert.equal(timers.size, 0);
