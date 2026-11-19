@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ReplyBridge, callReplyBridge } from '../lib/reply-bridge.mjs';
+import { FileSends } from '../lib/file-sends.mjs';
 import { agentStderrFailure } from '../lib/agent-diagnostics.mjs';
 import { DEFAULT_SYSTEM_PROMPT } from '../lib/system-prompt.mjs';
 import { personaInstructions } from '../lib/persona.mjs';
@@ -160,35 +161,36 @@ assert.equal(f.rpc.listenerCount('diagnostic'), 0); assert.equal(f.adapter.runni
 const again = f.adapter.run({ scope: 'c2c:fixture', text: 'next' });
 await new Promise(resolve => setImmediate(resolve)); f.complete(); await again;
 
-// Final JSON finishes inference, while admitted sends settle before turn cleanup.
+// Background file jobs belong to the conversation: turn cleanup and turn
+// cancellation never wait for or cancel them; the job settles afterwards.
 for (const cancel of [false, true]) {
   const bridge = await ReplyBridge.open();
   let release, uploaded, ended = 0, accepted = 0;
   const gate = new Promise(resolve => { release = resolve; });
   const started = new Promise(resolve => { uploaded = resolve; });
+  const jobs = new FileSends();
   const abort = new AbortController(); const n = fixture(); n.session.bridge = bridge;
   const work = n.adapter.run({ scope: 'c2c:drain-fixture', text: 'fixture', signal: abort.signal,
     onTurnEnd: async () => { ended++; },
-    onSendFile: async (_name, _target, active) => {
+    onFileTasks: { list: () => jobs.list(), request: (args, hooks) => jobs.request(args, { ...hooks, send: async (_name, _target, active) => {
       uploaded(); await gate;
       if (!active()) throw new Error('REPLY_TURN_EXPIRED');
-      assert.equal(ended, 0); accepted++;
-    } });
+      accepted++;
+    } }) } });
   work.catch(() => {});
   try {
     await n.started;
+    const request_id = randomUUID();
     await callReplyBridge(bridge.path, { turn_id: bridge.active.id, action: 'send_file', operation: 'start',
-      request_id: randomUUID(), file_name: 'fixture.txt' });
+      request_id, file_name: 'fixture.txt' });
     await started; n.complete();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(ended, 0); assert.equal(n.session.turn.settled, true);
-    assert.equal(bridge.active.finishing, true);
     if (cancel) abort.abort();
-    release();
     if (cancel) await assert.rejects(work, /TURN_CANCELLED/);
-    else assert.equal((await work).replyAnswerSent, 1);
-    assert.equal(accepted, cancel ? 0 : 1); assert.equal(ended, 1);
-    assert.equal(bridge.active, null);
+    else assert.equal((await work).replyAnswerSent, 0); // Accepted after this turn ended.
+    assert.equal(ended, 1); assert.equal(bridge.active, null); assert.equal(accepted, 0);
+    assert.equal(jobs.list().tasks[0].status, 'sending');
+    release(); await jobs.queue.idle;
+    assert.equal(accepted, 1); assert.equal(jobs.list().tasks[0].status, 'sent');
   } finally { release(); await bridge.close(); }
 }
 

@@ -29,7 +29,7 @@ import { MessageImages } from '../lib/message-images.mjs';
 import { snowMessage } from '../lib/snowluma-messages.mjs';
 import { SnowLumaFiles } from '../lib/snowluma-files.mjs';
 import { ContextAccess } from '../lib/context-access.mjs';
-import { resolveReplyFile } from '../lib/file-sends.mjs';
+import { FileSends, resolveReplyFile } from '../lib/file-sends.mjs';
 import { isQQFileUrl, isQQMediaUrl, redactQQMediaUrls, downloadQQMedia } from '../lib/qq-images.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'watch-files-')); const store = new Store(root); const scope = 'c2c:fixture';
@@ -116,12 +116,13 @@ try {
         return { url: 'https://gzc-download.ftn.qq.com/ftn_handler/PRIVATE_TOKEN/?fname=file' };
       } } };
     const fileOwner = new SnowLumaFiles(channel);
+    const receivedJobs = new FileSends();
     const fileTurn = fileBridge.bind({ id: randomUUID(), chatContext: async (args, signal) => {
       assert.equal(args.operation, 'file_url');
       return fileOwner.url(peerScope, args.message_id, async () => { if (revoked) throw new Error('GROUP_MESSAGES_DISABLED'); }, signal);
-    }, sendFile: async name => {
+    }, files: { list: () => receivedJobs.list(), request: (args, hooks) => receivedJobs.request(args, { ...hooks, send: async name => {
       assert.deepEqual((await resolveReplyFile(peerScope, name, store, () => true)).bytes, mp3);
-    } });
+    } }) } });
     try {
       const incomingFiles = new Files({ scope: peerScope, store, records: receivedRecords,
         contextAccess: new ContextAccess({ scope: peerScope, store, eventSocket: fileBridge.path }),
@@ -134,7 +135,7 @@ try {
       const jobId = randomUUID();
       const start = await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'start', turn_id: fileTurn.turn.id,
         request_id: jobId, file_name: 'received.mp3' });
-      assert(start.ok); await fileTurn.turn.files.queue.idle;
+      assert(start.ok); await receivedJobs.queue.idle;
       assert.equal((await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'status', turn_id: fileTurn.turn.id, request_id: jobId })).status, 'sent');
       await assert.rejects(resolveReplyFile(peerScope, 'received.mp3', store, () => true, true), /CROSS_CONVERSATION_ASSET_DISABLED/);
       revoked = true;

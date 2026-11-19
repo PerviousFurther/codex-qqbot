@@ -36,6 +36,16 @@ docker compose up -d --build --no-deps bot
 
 The cookie-import cleanup requires this next build. Do not recreate the gateway for application-only updates. Preserve volumes, runtime records, credentials, models, grants, preferences, schedules and stopped tasks. Do not run broad Docker prune or remove shared host dependencies. cloudcli/cloudflared remain outside this application's update scope.
 
+## Pending application deployment (2026-11-19)
+
+Source changes awaiting `docker compose up -d --build --no-deps bot` (application only; do not recreate the gateway):
+
+- File publication passes `upload_file=true` after the stream upload, matching the pinned SDK helpers. Previously files and `/debug` TXT exports were archived as accepted without a visible chat file.
+- `send_file` jobs are conversation-owned background tasks in the main controller: they outlive the starting turn, are listed by the new `list_background_tasks` tool, report results as `background_task` inbox events and are interrupted (with a recorded cause) by stops, revocation, maintenance, departure and disconnects. The list is in memory only; restarting the service clears it without replaying anything.
+- Scheduled sharing turns emit the same run feedback as discussion batches under the source `toolMonitor` switch.
+
+Offline checks pass; no service was restarted and no live QQ/model/browser action was taken. The operator validates live file delivery (including `/debug`), cross-turn file notices and scheduled-sharing feedback after deployment.
+
 ## Notes and file storage paths
 
 Shared notes (`area=memory`) live in `WATCH_DATA_DIR/notes`; scoped workspace files (`area=workspace`) live in `WATCH_DATA_DIR/files/<scope-hash>` (host `runtime/state/notes` and `runtime/state/files/<scope-hash>`). Scoped and offline cleanup remove `files` and preserve `notes`. The former `memory` and `workspace` storage directories are no longer read or cleared; no automatic migration is provided. This deployment already runs these paths (included in the 2026-11-13 build), and metadata-only inspection found no old directories.

@@ -22,6 +22,10 @@ import { ReplyBridge, callReplyBridge } from '../lib/reply-bridge.mjs';
 import { SerialQueue } from '../lib/serial-queue.mjs';
 import { registerReplyTools } from '../lib/tools/replies.mjs';
 import { resolveReplyInteraction } from '../lib/reply-interaction.mjs';
+import { FileSends } from '../lib/file-sends.mjs';
+
+// Conversation-owned file jobs exposed to one bound turn, as the controller does.
+const fileTasks = (jobs, send) => ({ list: () => jobs.list(), request: (args, hooks) => jobs.request(args, { ...hooks, send }) });
 
 // Boundary decisions must agree across waiting replies and background file jobs.
 // Lifecycle-specific cancellation/stop differences are intentional and explicit.
@@ -130,15 +134,15 @@ try {
       const id = randomUUID(); let admit, release;
       const ready = new Promise(resolve => { admit = resolve; });
       const gate = new Promise(resolve => { release = resolve; });
-      let delivered = 0;
-      const binding = sendingBridge.bind({id,sendFile:async (_name,_target,isActive)=>{
+      let delivered = 0; const jobs = new FileSends();
+      const binding = sendingBridge.bind({id,files:fileTasks(jobs,async (_name,_target,isActive)=>{
         admit(); await gate; assert(isActive()); delivered++;
-      }});
+      })});
       const job = await callReplyBridge(sendingBridge.path,{action:'send_file',operation:'start',turn_id:id,
         request_id:randomUUID(),file_name:'fixture.png'});
       assert.equal(job.status,'pending'); await ready;
       const now = originalNow(); Date.now = () => now + 600000;
-      release(); await binding.close({drain:true}); assert.equal(delivered,1);
+      release(); await binding.close({drain:true}); await jobs.queue.idle; assert.equal(delivered,1);
     } finally { Date.now = originalNow; await sendingBridge.close(); }
   }
   {
@@ -592,10 +596,12 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
     diagnose: () => 'fixture', onState: () => {}, id: scopeId(scope), kind: 'chat',
     requestId: 'files', scope, isActive: () => true, stopReason: () => 'REPLY_TURN_EXPIRED' });
   const fileBridge = await ReplyBridge.open(); const turn_id = randomUUID();
+  // One conversation-owned job list shared by every turn of this chat.
+  const jobs = new FileSends({ notify: notice => inbox.notify(eventTurn, notice) });
+  const routedFile = async (name, target, active) => routing.send(target, '', undefined, active,
+    await resolveReplyFile(scope, name, fileStore, active, target !== 'current'));
   const binding = fileBridge.bind({ id: turn_id, send: (text, _target, _media, active) => replies.sendPart(text, active),
-    sendFile: async (name, target, active) => routing.send(target, '', undefined, active,
-      await resolveReplyFile(scope, name, fileStore, active, target !== 'current')),
-    mediaEvent: notice => inbox.notify(eventTurn, notice) });
+    files: fileTasks(jobs, routedFile) });
   const endpoints = new Map();
   const register = toolRegistrar({ registerTool(name, options, action) { endpoints.set(name, { schema: z.object(options.inputSchema), action }); } }, toolPolicy(false, true));
   registerSendFileTool(register, fileBridge.path); registerReplyTools(register, fileBridge.path);
@@ -620,12 +626,15 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
     let chatSettled = false;
     const secondChat = invoke('send_reply', { part_id: 2, text: 'chat waits only for final submission' }).then(result => { chatSettled = true; return result; });
     await new Promise(resolve => setTimeout(resolve, 40)); assert.equal(chatSettled, false);
-    releaseSubmit(); await binding.turn.files.queue.idle;
+    releaseSubmit(); await jobs.queue.idle;
     assert.equal(value(await secondChat).sent, true); submitGate = null;
     assert.equal(value(await invoke('send_file', { operation: 'status', request_id })).status, 'sent');
     assert.equal(calls.filter(call => call.action === 'upload_group_file').length, 1);
     assert.equal(calls.find(call => call.action === 'upload_group_file').params.name, 'report.txt');
-    assert.equal(notices.filter(notice => notice?.kind === 'file_send_completed').length, 1);
+    assert.equal(notices.filter(notice => notice?.type === 'file_send' && notice.status === 'sent').length, 1);
+    // The job list reports this conversation's work without a remembered ID.
+    assert.deepEqual(value(await invoke('list_background_tasks', {})).tasks.map(task => [task.request_id, task.status, task.file_name]),
+      [[request_id, 'sent', 'report.txt']]);
     assert.equal(binding.turn.answerSent, 3); // Two chat replies plus one accepted file.
     assert.equal(binding.turn.attempts.size, 2); // File job did not occupy a reply part ID.
     const history = await records.find(scope, 'reply:' + (await records.database(scope)).prepare("SELECT substr(id,7) AS id FROM records LIMIT 1").get().id);
@@ -636,54 +645,56 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
     // The same chain supports an offered administrator private recipient.
     const privateId = randomUUID();
     await invoke('send_file', { request_id: privateId, file_name: 'report.txt', target: 'admin:1' });
-    await binding.turn.files.queue.idle;
+    await jobs.queue.idle;
     assert.equal(calls.filter(call => call.action === 'upload_private_file').length, 1);
     assert.equal(value(await invoke('send_file', { operation: 'status', request_id: privateId })).status, 'sent');
     // Post-acceptance state failure must not turn an accepted file into a retryable failure.
     failRelease = true;
     const acceptedId = randomUUID();
-    await invoke('send_file', { request_id: acceptedId, file_name: 'report.txt' }); await binding.turn.files.queue.idle;
+    await invoke('send_file', { request_id: acceptedId, file_name: 'report.txt' }); await jobs.queue.idle;
     assert.equal(value(await invoke('send_file', { operation: 'status', request_id: acceptedId })).status, 'sent');
     assert.equal(group.taskBlocked, 'SEND_FAILED'); delete group.taskBlocked; // Synthetic operator resume.
     // File replacement during upload must fail before the final QQ submission.
     hold();
     const changedId = randomUUID();
     await invoke('send_file', { request_id: changedId, file_name: 'report.txt' }); await uploadSeen;
-    await files.save('report.txt', ['replacement'], { overwrite: true }); release(); await binding.turn.files.queue.idle;
+    await files.save('report.txt', ['replacement'], { overwrite: true }); release(); await jobs.queue.idle;
     assert.equal(value(await invoke('send_file', { operation: 'status', request_id: changedId })).status, 'failed');
     assert.equal(calls.filter(call => call.action === 'upload_group_file').length, 2);
     assert.equal(binding.turn.failed, true); assert.equal(group.taskBlocked, 'SEND_FAILED');
     assert.equal(value(await invoke('send_file', { request_id: changedId, file_name: 'report.txt' })).status, 'failed');
     assert.equal(value(await invoke('send_reply', { part_id: 3, text: 'must not send after failure' })).code, 'REPLY_TURN_EXPIRED');
     await binding.close(); delete group.taskBlocked; // Synthetic operator restoration for the next isolated turn.
-    const uncertainTurn = fileBridge.bind({ id: randomUUID(), sendFile: async (name, target, active) => routing.send(target, '', undefined, active,
-      await resolveReplyFile(scope, name, fileStore, active, target !== 'current')) });
+    const uncertainTurn = fileBridge.bind({ id: randomUUID(), files: fileTasks(jobs, routedFile) });
     try {
       unconfirmedFile = true; const unknownId = randomUUID();
       await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'start', turn_id: uncertainTurn.turn.id,
         request_id: unknownId, file_name: 'report.txt' });
-      await uncertainTurn.turn.files.queue.idle;
+      await jobs.queue.idle;
       const unknown = await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'status', turn_id: uncertainTurn.turn.id, request_id: unknownId });
-      assert.equal(unknown.code, 'QQ_SEND_UNCONFIRMED'); assert.equal(unknown.status, 'failed');
+      assert.equal(unknown.code, 'QQ_SEND_UNCONFIRMED'); assert.equal(unknown.status, 'uncertain');
       assert(!group.taskBlocked); assert.equal(group.pushPending, false); assert.equal(group.pushOwner, undefined);
       const once = calls.filter(call => call.action === 'upload_group_file').length;
       await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'start', turn_id: uncertainTurn.turn.id,
         request_id: unknownId, file_name: 'report.txt' });
       assert.equal(calls.filter(call => call.action === 'upload_group_file').length, once);
     } finally { unconfirmedFile = false; await uncertainTurn.close(); }
-    const freshTurn = fileBridge.bind({ id: randomUUID(), sendFile: async (name, target, active) => routing.send(target, '', undefined, active,
-      await resolveReplyFile(scope, name, fileStore, active, target !== 'current')) });
+    const freshTurn = fileBridge.bind({ id: randomUUID(), files: fileTasks(jobs, routedFile) });
     try {
       const nextId = randomUUID();
       await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'start', turn_id: freshTurn.turn.id,
         request_id: nextId, file_name: 'report.txt' });
-      await freshTurn.turn.files.queue.idle;
+      await jobs.queue.idle;
       assert.equal((await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'status', turn_id: freshTurn.turn.id, request_id: nextId })).status, 'sent');
+      // Earlier turns' jobs stay queryable from a later turn.
+      assert.equal((await callReplyBridge(fileBridge.path, { action: 'send_file', operation: 'status', turn_id: freshTurn.turn.id, request_id })).status, 'sent');
+      const listed = await callReplyBridge(fileBridge.path, { action: 'list_background_tasks', turn_id: freshTurn.turn.id });
+      assert.equal(listed.tasks[0].request_id, nextId); assert(listed.tasks.some(task => task.status === 'uncertain'));
     } finally { await freshTurn.close(); }
 
   } finally { release(); releaseSubmit?.(); await binding.close(); await fileBridge.close(); inbox.close(); await records.close(); await rm(temporary, { recursive: true, force: true }); }
 }
-console.log('Async file sends: MCP/IPC jobs, concurrent group chat, private/group upload, acceptance archive, idempotency and stale-file failure passed.');
+console.log('Async file sends: MCP/IPC jobs, concurrent group chat, private/group upload, acceptance archive, idempotency, cross-turn status/list and stale-file failure passed.');
 
 // Both interfaces apply the same turn decision, preserve idempotency, and allow
 // a fresh turn after failure. Only a tagged first-part image error is explainable.
@@ -698,16 +709,18 @@ for (const [error, replyContinues, fileContinues] of [
   for (const file of [false, true]) {
     const fixture = new ReplyBridge(); let attempts = 0; const notices = [];
     const send = async () => { if (++attempts === 1) throw error; };
-    const binding = fixture.bind({ id: randomUUID(), send, sendFile: send, mediaEvent: event => notices.push(event) });
+    const jobs = new FileSends({ notify: event => notices.push(event) });
+    const binding = fixture.bind({ id: randomUUID(), send, files: fileTasks(jobs, send) });
     const args = file
       ? { turn_id: binding.turn.id, action: 'send_file', operation: 'start', request_id: randomUUID(), file_name: 'fixture.txt' }
       : { turn_id: binding.turn.id, part_id: 1, text: 'one attempt' };
     try {
       if (file) {
         assert.equal(fixture.dispatch(args).status, 'pending');
-        await binding.turn.files.queue.idle;
-        assert.equal(fixture.dispatch(args).status, 'failed');
-        assert.equal(notices.length, 1); assert.equal(notices[0].kind, 'file_send_failed');
+        await jobs.queue.idle;
+        const expected = error.delivery === 'uncertain' ? 'uncertain' : 'failed';
+        assert.equal(fixture.dispatch(args).status, expected);
+        assert.equal(notices.length, 1); assert.equal(notices[0].status, expected);
       } else {
         await assert.rejects(fixture.dispatch(args), result => result === error);
         await assert.rejects(fixture.dispatch(args), result => result === error);
@@ -727,55 +740,59 @@ for (const [error, replyContinues, fileContinues] of [
 }
 console.log('Shared delivery decisions: reply/file parity, upload versus submission, first-part image exception, no replay and fresh-turn recovery passed.');
 
-// File status stays distinct from send_reply, with terminal/429/cleanup semantics.
+// File jobs outlive their turn: closing it neither waits for nor cancels them.
+// 429 rejects only that job; notification failure never changes acceptance.
 {
   const ids = [randomUUID(), randomUUID()]; let finish, sent = 0, notified = 0;
   const fileBridge = new ReplyBridge();
+  const jobs = new FileSends({ notify: async () => { notified++; throw new Error('FIXTURE_NOTIFICATION_FAILED'); } });
   const binding = fileBridge.bind({ id: 'files-lifecycle', send: async () => {},
-    sendFile: async (_name, _target, active) => { await new Promise(resolve => { finish = resolve; }); if (!active()) throw new Error('REPLY_TURN_EXPIRED'); sent++; },
-    mediaEvent: async () => { notified++; throw new Error('FIXTURE_NOTIFICATION_FAILED'); } });
+    files: fileTasks(jobs, async (_name, _target, active) => { await new Promise(resolve => { finish = resolve; }); if (!active()) throw new Error('REPLY_TURN_EXPIRED'); sent++; }) });
   const start = request_id => fileBridge.dispatch({ turn_id: 'files-lifecycle', action: 'send_file', operation: 'start', request_id, file_name: 'x.txt' });
-  await start(ids[0]); await Promise.resolve();
-  let closed = false; const cleanup = binding.close().then(() => { closed = true; });
-  await Promise.resolve(); assert.equal(closed, false); finish(); await cleanup;
-  assert.equal(sent, 0); assert.equal(closed, true); assert.equal(notified, 1);
+  start(ids[0]); await Promise.resolve();
+  await binding.close(); assert.equal(fileBridge.active, null); assert.equal(sent, 0);
+  finish(); await jobs.queue.idle;
+  assert.equal(sent, 1); assert.equal(notified, 1);
+  assert.equal(jobs.request({ operation: 'status', request_id: ids[0] }).status, 'sent');
   const rateBridge = new ReplyBridge(); let attempts = 0;
+  const rateJobs = new FileSends();
   const rateBinding = rateBridge.bind({ id: 'file-rate', send: async () => {},
-    sendFile: async () => { attempts++; throw new Error('QQ_RATE_LIMITED'); } });
-  await rateBridge.dispatch({ turn_id: 'file-rate', action: 'send_file', operation: 'start', request_id: ids[1], file_name: 'x.txt' });
-  await rateBinding.turn.files.queue.idle;
+    files: fileTasks(rateJobs, async () => { attempts++; throw new Error('QQ_RATE_LIMITED'); }) });
+  rateBridge.dispatch({ turn_id: 'file-rate', action: 'send_file', operation: 'start', request_id: ids[1], file_name: 'x.txt' });
+  await rateJobs.queue.idle;
   assert.equal(rateBinding.turn.failed, false); assert.equal(rateBinding.turn.currentRejected, true);
-  const rateStatus = await rateBridge.dispatch({ turn_id: 'file-rate', action: 'send_file', operation: 'status', request_id: ids[1] });
+  const rateStatus = rateBridge.dispatch({ turn_id: 'file-rate', action: 'send_file', operation: 'status', request_id: ids[1] });
   assert.equal(rateStatus.code, 'QQ_RATE_LIMITED'); assert.equal(rateStatus.status, 'failed'); assert.equal(attempts, 1);
   await rateBridge.dispatch({ turn_id: 'file-rate', part_id: 1, text: 'other authorized work can continue' });
   await rateBinding.close();
 }
 
-// Normal model completion drains admitted image/file sends before media cleanup.
-// Cancelling while draining still invalidates uploads and admits no new work.
+// Normal model completion drains admitted reply media before cleanup, but not
+// background file jobs. Cancelling the turn does not cancel the file job; only
+// conversation interruption (stop, revocation, maintenance, disconnect) does.
 for (const cancel of [false, true]) {
   let releaseFile, releaseImage, fileStarted, imageStarted, files = 0, images = 0, cleaned = 0;
   const fileGate = new Promise(resolve => { releaseFile = resolve; });
   const imageGate = new Promise(resolve => { releaseImage = resolve; });
   const sawFile = new Promise(resolve => { fileStarted = resolve; });
   const sawImage = new Promise(resolve => { imageStarted = resolve; });
-  const fixture = new ReplyBridge(), abort = new AbortController();
+  const fixture = new ReplyBridge(), abort = new AbortController(); const jobs = new FileSends();
   const binding = fixture.bind({ id: `drain-${cancel}`,
     send: async (_text, _target, media, active) => {
       assert.equal(media.type, 'image'); imageStarted(); await imageGate;
       if (!active()) throw new Error('REPLY_TURN_EXPIRED');
       assert.equal(binding.turn.contextAbort.signal.aborted, false); images++;
     },
-    sendFile: async (_name, _target, active) => {
+    files: fileTasks(jobs, async (_name, _target, active) => {
       fileStarted(); await fileGate;
       if (!active()) throw new Error('REPLY_TURN_EXPIRED');
-      assert.equal(binding.turn.contextAbort.signal.aborted, false); files++;
-    } });
+      files++;
+    }) });
   binding.turn.watchers.add({ close: async () => { cleaned++; } });
   const args = { turn_id: binding.turn.id, part_id: 1, media: { type: 'image', asset_id: 'a'.repeat(32) } };
   const reply = fixture.dispatch(args); reply.catch(() => {});
   const request_id = randomUUID();
-  await fixture.dispatch({ turn_id: binding.turn.id, action: 'send_file', operation: 'start', request_id, file_name: 'fixture.txt' });
+  fixture.dispatch({ turn_id: binding.turn.id, action: 'send_file', operation: 'start', request_id, file_name: 'fixture.txt' });
   await Promise.all([sawFile, sawImage]);
   let finished = false;
   const settling = binding.close({ drain: true, signal: abort.signal }).then(() => { finished = true; });
@@ -786,35 +803,92 @@ for (const cancel of [false, true]) {
     request_id: randomUUID(), file_name: 'fixture.txt' }), /REPLY_TURN_EXPIRED/);
   assert.deepEqual(fixture.dispatch({ turn_id: binding.turn.id, action: 'media_check' }), { ok: true });
   if (cancel) abort.abort();
-  releaseFile(); releaseImage();
+  releaseImage();
   if (cancel) await assert.rejects(reply, /REPLY_TURN_EXPIRED/); else await reply;
-  await settling;
-  assert.equal(files, cancel ? 0 : 1); assert.equal(images, cancel ? 0 : 1);
-  assert.equal(binding.turn.files.jobs.get(request_id).status, cancel ? 'failed' : 'sent');
-  assert.equal(binding.turn.answerSent, cancel ? 0 : 2);
-  assert.equal(cleaned, 1); assert.equal(fixture.active, null);
+  await settling; // Turn cleanup completes while the file job is still uploading.
+  assert.equal(cleaned, 1); assert.equal(fixture.active, null); assert.equal(files, 0);
+  assert.equal(images, cancel ? 0 : 1); assert.equal(binding.turn.answerSent, cancel ? 0 : 1);
+  releaseFile(); await jobs.queue.idle;
+  assert.equal(files, 1); assert.equal(jobs.request({ operation: 'status', request_id }).status, 'sent');
 }
 
-// A terminal/uncertain file failure during normal drain never starts later jobs.
+// Conversation interruption records its cause on unfinished jobs; a terminal or
+// uncertain failure stops later queued jobs and nothing is replayed.
+{
+  const jobs = new FileSends(); let release; const gate = new Promise(resolve => { release = resolve; });
+  const send = async (_name, _target, active) => { await gate; if (!active()) throw new Error('REPLY_TURN_EXPIRED'); };
+  const ids = [randomUUID(), randomUUID()];
+  for (const request_id of ids) jobs.request({ request_id, file_name: 'fixture.txt' }, { send });
+  jobs.interrupt('SNOWLUMA_DISCONNECTED'); release(); await jobs.queue.idle;
+  assert.deepEqual(jobs.list().tasks.map(task => [task.status, task.code]), [['interrupted', 'SNOWLUMA_DISCONNECTED'], ['interrupted', 'SNOWLUMA_DISCONNECTED']]);
+  // A later start runs normally under the same conversation list.
+  const later = randomUUID(); jobs.request({ request_id: later, file_name: 'fixture.txt' }, { send: async () => {} });
+  await jobs.queue.idle; assert.equal(jobs.request({ operation: 'status', request_id: later }).status, 'sent');
+}
 {
   const fixture = new ReplyBridge(); let attempts = 0, release;
   const gate = new Promise(resolve => { release = resolve; });
-  const binding = fixture.bind({ id: 'drain-failed', sendFile: async () => {
+  const jobs = new FileSends();
+  const binding = fixture.bind({ id: 'drain-failed', files: fileTasks(jobs, async () => {
     attempts++; await gate;
     throw Object.assign(new Error('SDK_TIMEOUT'), { delivery: 'uncertain', transportStage: 'submit' });
-  } });
+  }) });
   const ids = [randomUUID(), randomUUID()];
   for (const request_id of ids) fixture.dispatch({ turn_id: binding.turn.id, action: 'send_file', operation: 'start', request_id, file_name: 'fixture.txt' });
-  const settling = binding.close({ drain: true }); release(); await settling;
+  release(); await jobs.queue.idle;
   assert.equal(attempts, 1); assert.equal(binding.turn.failed, true); assert.equal(binding.turn.answerSent, 0);
-  assert(ids.every(id => binding.turn.files.jobs.get(id).status === 'failed'));
+  assert.deepEqual(ids.map(id => [jobs.request({ operation: 'status', request_id: id }).status, jobs.request({ operation: 'status', request_id: id }).code]),
+    [['uncertain', 'QQ_SEND_UNCONFIRMED'], ['interrupted', 'QQ_SEND_UNCONFIRMED']]);
+  await binding.close();
+}
+
+// The real controller sender uses conversation liveness: a job admitted by an
+// ended turn still delivers, reports through the conversation inbox (even to a
+// later turn without message intake), and a stop records its cause.
+{
+  const jobRoot = await mkdtemp(join(tmpdir(), 'watch-file-jobs-'));
+  const jobStore = new Store(jobRoot);
+  const jobController = new VideoController({ store: jobStore, admins: ['operator'], adapter: { close: async () => {}, reset: async () => {} } });
+  try {
+    const scope = 'c2c:operator';
+    const { StoredFiles } = await import('../lib/stored-files.mjs');
+    await new StoredFiles(jobStore, scope).save('notes.txt', ['notes']);
+    let gate = Promise.resolve(), release = () => {}; const delivered = [];
+    jobController.sendRoutedReply = async (target, _text, isActive, beforeSend, _media, beforeCommit, file) => {
+      await gate; await beforeCommit(); await beforeSend();
+      if (!isActive()) throw new Error('REPLY_TURN_EXPIRED');
+      delivered.push([target, file.name]);
+    };
+    jobController.notifyAdmins = async () => {};
+    const tasks = jobController.fileSends(scope);
+    const sender = () => jobController.fileJobSender(scope, { requestId: 'ended-turn', purpose: 'conversation', onUnconfirmed() {} });
+    const first = randomUUID();
+    tasks.request({ request_id: first, file_name: 'notes.txt' }, { send: sender() });
+    await tasks.queue.idle;
+    assert.deepEqual(delivered, [[scope, 'notes.txt']]);
+    const events = jobController.lane(scope).events;
+    const later = events.begin({ canReadMessages: false, wake: async () => {} });
+    const supplied = await events.read(later);
+    assert.equal(supplied.events[0].kind, 'background_task');
+    assert.deepEqual([supplied.events[0].data.request_id, supplied.events[0].data.status], [first, 'sent']);
+    await events.finish(later);
+    gate = new Promise(resolve => { release = resolve; });
+    const second = randomUUID();
+    tasks.request({ request_id: second, file_name: 'notes.txt' }, { send: sender() });
+    await new Promise(resolve => setImmediate(resolve));
+    await jobController.stopConversation(scope);
+    release(); await tasks.queue.idle;
+    const stopped = tasks.request({ operation: 'status', request_id: second });
+    assert.deepEqual([stopped.status, stopped.code], ['interrupted', 'ADMIN_STOPPED']);
+    assert.equal(delivered.length, 1);
+    assert.equal(jobController.lane(scope).events.pending.get(`task:${second}`)?.kind, 'background_task');
+  } finally { await jobController.close(); await rm(jobRoot, { recursive: true, force: true }); }
 }
 
 // Completion-notice errors cannot change actual file acceptance.
 {
-  const { FileSends } = await import('../lib/file-sends.mjs');
-  const jobs = new FileSends({ isActive: () => true, send: async () => {}, notify: async () => { throw new Error('FIXTURE_NOTICE_FAILED'); } });
-  const request_id = randomUUID(); jobs.request({ request_id, file_name: 'x.txt' });
+  const jobs = new FileSends({ notify: async () => { throw new Error('FIXTURE_NOTICE_FAILED'); } });
+  const request_id = randomUUID(); jobs.request({ request_id, file_name: 'x.txt' }, { send: async () => {} });
   await jobs.queue.idle;
   assert.equal(jobs.request({ operation: 'status', request_id }).status, 'sent');
   await jobs.close();
