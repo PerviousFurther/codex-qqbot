@@ -83,6 +83,24 @@ for (const cancel of [false, true]) {
   } finally { globalThis.setInterval = originalInterval; globalThis.clearInterval = originalClear; }
 }
 
+{
+  // File publication uses the stream-upload ACK path and publishes it as a chat
+  // file (upload_file=true), like the pinned SDK sendGroupFile/sendPrivateFile.
+  const calls = [];
+  const transport = new SnowLumaTransport({account:'123456',url:'http://snowluma:3000/',token:'fixture',
+    fetch: async (_url, init) => {
+      const {action, params} = JSON.parse(init.body); calls.push({action, params});
+      return new Response(JSON.stringify({status:'ok',retcode:0,data:{file_id:'synthetic-file'}}));
+    }});
+  transport.client.uploadFileStream = async (_bytes, {filename}) => ({file_path:`/synthetic/${filename}`});
+  const guards = {beforeCommit:async()=>{},onDispatch:()=>{},onStage:()=>{}};
+  await transport.send({scope:'group',targetId:'sl~123456~654321'}, {file:{name:'notes.md',bytes:Buffer.from('# notes')}}, guards);
+  await transport.send({scope:'c2c',targetId:'sl~123456~777777'}, {file:{name:'report.txt',text:'diagnostic'}}, {...guards});
+  assert.deepEqual(calls.map(({action}) => action), ['upload_group_file', 'upload_private_file']);
+  assert.deepEqual(calls.map(({params}) => [params.file, params.name, params.upload_file]),
+    [['/synthetic/notes.md', 'notes.md', true], ['/synthetic/report.txt', 'report.txt', true]]);
+}
+
 const root = await mkdtemp(join(tmpdir(), 'watch-send-limits-'));
 const store = new Store(root);
 let controller; let bridge;
