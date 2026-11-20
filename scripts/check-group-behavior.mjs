@@ -14,7 +14,8 @@ import { GroupAccess } from '../lib/group-access.mjs';
 import { ConversationRequests } from '../lib/conversation-requests.mjs';
 import { GroupReplies } from '../lib/group-replies.mjs';
 import { GroupSettings } from '../lib/group-settings.mjs';
-import { groupPolicy, groupDecision } from '../lib/group-policy.mjs';
+import { groupPolicy, groupDecision, groupTaskAccess } from '../lib/group-policy.mjs';
+import { groupMuted } from '../lib/group-mute.mjs';
 import { scopeId } from '../lib/policy.mjs';
 import { contextTime } from '../lib/context-time.mjs';
 import { registerGroupMemory } from '../lib/group-memory-tools.mjs';
@@ -359,6 +360,11 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
       onEvent(listener) { return this.on('event', listener); }
       async connect() { this.isConnected = true; this.events.emit('open'); }
       async getLoginInfo() { return { user_id: 123456 }; }
+      // Read-only member info for mute reconciliation and whole-group exemptions.
+      async getGroupMemberInfo(groupId, userId, options) {
+        assert.equal(userId, 123456); assert.equal(options.noCache, true); assert(Number.isSafeInteger(groupId));
+        return { role: this.memberRole ?? 'member', shut_up_timestamp: this.shutUp ?? 0 };
+      }
       async getGroupList(options) {
         assert.equal(options.noCache, true);
         return [{ group_id: 777777, group_name: 'Synthetic group' }, { group_id: 888888, group_name: 'New group' }];
@@ -542,6 +548,69 @@ assert.throws(()=>snowGatewayConfig({networks:{httpServers:[],wsServers:[]}}), /
       assert.equal((await c.groupContext.batchStatus(groupScope)).pendingCount, beforeNotice + 1);
       await c.groupAccess.update(group.id, g => { g.listen = true; });
       await c.chatAccess.handle('/chat-access private on');
+      // Bot mutes are QQ platform state: collection continues, tasks stop starting,
+      // nothing persists SEND_FAILED, and the muted backlog never triggers by itself.
+      {
+        const read = () => c.groupAccess.read(group.id);
+        const base = Math.floor(Date.now() / 1000) - 60;
+        const muteNotice = extra => ({ self_id: 123456, post_type: 'notice', notice_type: 'group_ban', group_id: 777777, operator_id: 654321, ...extra });
+        // Whole-group mute applies to an ordinary member, not to a group administrator.
+        client.memberRole = 'admin'; await channel.receive(muteNotice({ sub_type: 'ban', user_id: 0, duration: 0, time: base }));
+        assert.equal(groupMuted(await read()), false);
+        client.memberRole = 'member'; await channel.receive(muteNotice({ sub_type: 'ban', user_id: 0, duration: 0, time: base + 1 }));
+        assert.equal(groupMuted(await read()), true); assert.equal(groupTaskAccess(await read(), 'batch').reason, 'GROUP_MUTED');
+        await channel.receive(muteNotice({ sub_type: 'lift_ban', user_id: 0, duration: 0, time: base + 2 }));
+        assert.equal(groupMuted(await read()), false);
+        // Reconciliation reads only the bot's own deadline and can set or clear it.
+        client.shutUp = Math.floor(Date.now() / 1000) + 600; await channel.mutes.reconcile(channel.generation);
+        assert.equal(groupMuted(await read()), true);
+        client.shutUp = 0; await channel.mutes.reconcile(channel.generation);
+        assert.equal(groupMuted(await read()), false);
+        // Another member's mute and a stale notice change nothing.
+        await channel.receive(muteNotice({ sub_type: 'ban', user_id: 999999, duration: 600, time: Math.ceil(Date.now() / 1000) + 1 }));
+        assert.equal(groupMuted(await read()), false);
+        await channel.receive(muteNotice({ sub_type: 'ban', user_id: 123456, duration: 600, time: base + 3 }));
+        assert.equal(groupMuted(await read()), false);
+        const banAt = Math.ceil(Date.now() / 1000) + 1;
+        await channel.receive(muteNotice({ sub_type: 'ban', user_id: 123456, duration: 600, time: banAt }));
+        const muted = await read();
+        assert.equal(groupMuted(muted, banAt * 1000 + 1), true); assert.equal(muted.mutedUntil, (banAt + 600) * 1000);
+        assert(!muted.taskBlocked);
+        // Muted groups leave other chats' send directory; scheduled work treats it as cancellation.
+        await c.groupAccess.update(group.id, g => { g.push = true; });
+        const mutedRoute = await c.replyRouting.session('c2c:sl~123456~654321', 'muted-route', () => true);
+        assert(!mutedRoute.targets.some(target => target.id === `group:${group.id}`));
+        await c.groupAccess.update(group.id, g => { g.push = false; });
+        const { deliveryFailure } = await import('../lib/delivery-errors.mjs');
+        for (const path of ['scheduled_reply', 'routed_file', 'group_reply'])
+          assert.equal(deliveryFailure(new Error('GROUP_MUTED'), { path }).kind, 'canceled');
+        // Messages are still collected while muted, but no batch is scheduled.
+        const before = (await c.groupContext.batchStatus(groupScope)).pendingCount;
+        await channel.receive({ ...event, message_type: 'group', group_id: 777777, message_id: menuId++, user_id: 999999,
+          sender: {}, message: [{ type: 'text', data: { text: 'said while muted' } }] });
+        const mutedStatus = await c.groupContext.batchStatus(groupScope);
+        assert.equal(mutedStatus.pendingCount, before + 1);
+        assert.deepEqual(Object.values((({ kind, due }) => ({ kind, due }))(groupDecision(muted, mutedStatus, banAt * 1000 + 1))), ['muted', null]);
+        // A send rejection racing with the known mute is not the common stop path.
+        const raceEpoch = c.lane(groupScope).epoch;
+        c.createGroupReplies({}).onState('group_push_failed', { scope: groupScope, requestId: 'muted-race' });
+        await Promise.allSettled([...channel.pending]);
+        assert.equal(c.lane(groupScope).epoch, raceEpoch); assert(!(await read()).taskBlocked);
+        // After the lift, only a message newer than the lift may trigger the batch.
+        await channel.receive(muteNotice({ sub_type: 'lift_ban', user_id: 123456, duration: 0, time: banAt + 1 }));
+        const lifted = await read(); const liftedAt = (banAt + 1) * 1000;
+        assert.equal(groupMuted(lifted, liftedAt), false); assert.equal(lifted.muteEndedAt, liftedAt);
+        assert.equal(groupDecision(lifted, { ...mutedStatus, lastMessageAt: liftedAt - 1 }, liftedAt + 10).kind, 'waiting');
+        assert.equal(groupDecision(lifted, { ...mutedStatus, lastMessageAt: liftedAt + 1 }, liftedAt + 10).kind, 'batch');
+        await c.groupAccess.update(group.id, g => { g.push = true; });
+        assert((await c.replyRouting.session('c2c:sl~123456~654321', 'lifted-route', () => true)).targets.some(target => target.id === `group:${group.id}`));
+        await c.groupAccess.update(group.id, g => { g.push = false; });
+        // Other notices are recorded only as fixed type tokens.
+        await channel.receive({ self_id: 123456, post_type: 'notice', notice_type: 'group_card', sub_type: 'PRIVATE VALUE', group_id: 777777, user_id: 5, card_new: 'PRIVATE_CARD' });
+        assert.equal(c.debug.read(groupScope).eventTypes['group_card:unknown'], 1);
+        assert(!JSON.stringify(c.debug.read(groupScope)).includes('PRIVATE'));
+        await c.groupAccess.update(group.id, g => { delete g.mutedUntil; delete g.wholeMuted; delete g.muteChangedAt; delete g.muteEndedAt; });
+      }
       await channel.receive({self_id:123456,post_type:'notice',notice_type:'group_decrease',group_id:777777,user_id:654321,time:1});
       assert.equal(notices,0);
       await channel.receive({self_id:123456,post_type:'notice',notice_type:'group_decrease',group_id:777777,user_id:123456,time:1});assert.equal(notices,1);

@@ -86,6 +86,8 @@ Message consumers select stream stages directly. Tool actions return an ordered 
 | `chat-records.mjs` | Common scoped clearing and physical departure removal after cancellation | Authorization, model calls or service settings |
 | `group-runtime.mjs` | Group collection, configuration binding, active-turn batch-event timers, scoped record clearing, metadata-only runtime status | Model calls, prompt construction or QQ sends |
 | `group-policy.mjs` | Pure scheduling and shared task/reply authorization, including reservation ownership | Timers, storage mutation or delivery |
+| `group-mute.mjs` | Pure bot-account mute state, ordering and post-lift trigger boundary | Notice decoding, SDK calls or storage |
+| `snowluma-mutes.mjs` | `group_ban` notice handling, owner/administrator exemption and connect-time mute reconciliation | Task scheduling, delivery or message capture |
 | `scheduled-sharing.mjs` | Per-chat idle timers, Beijing active windows and administrator schedule settings | Message capture, model protocol or QQ transport |
 | `group-scheduler.mjs` | Timer lifecycle and reloading the group before task dispatch | Models or QQ transport |
 | `group-task-instructions.mjs` | Discussion-batch task wording | Authorization or execution |
@@ -440,6 +442,12 @@ Main-document DOM/player reference sets are cleared on `domcontentloaded`, not e
 
 The default system prompt identifies a virtual character, with no built-in personality preset. `PersonaSettings` reads only administrator custom descriptions; `/persona reset` clears the description. Old preset-only IDs yield no description without rewriting saved files. `groupTaskAccess` accepts discussion batches and explicitly enabled scheduled sharing. `GroupScheduler` schedules new-input batches; `ScheduledSharing` independently owns explicitly enabled per-chat public-content search/share intervals. Neither creates idle starters. The existing `push` field only gates cross-conversation group recipients and is labelled accordingly; it cannot schedule discovery/publication. Obsolete saved scheduling/delivery fields are ignored, not migrated or deleted. Public content facts and explicit media/search/sharing tools remain available.
 
+
+### Bot mutes
+
+`group-mute.mjs` is the pure owner of the bot account's QQ mute state on a group record: `mutedUntil` (ms deadline of a personal mute), `wholeMuted` (a whole-group mute that applies to the bot), `muteChangedAt` (ordering) and `muteEndedAt` (last lift). `applyMute` rejects input older than the last applied change. `SnowLumaMutes` handles authenticated `group_ban` notices whose `user_id` is the bot (personal, `duration` seconds) or `0` (whole group; a bot owner/administrator role read through `get_group_member_info` is exempt, and an unreadable role is treated as muted). It changes only allowed groups of the current account and reconfigures group runtime afterwards. On activation and after each verified reconnect it reads the bot's own `shut_up_timestamp` for up to 50 allowed groups; failures or unusable fields only record `group_mute_check_failed` and leave state unchanged. The pinned SDK types these payloads only as JSON, so the field names remain operator-validated.
+
+A mute is never a stop. Collection continues; `groupTaskAccess` returns `GROUP_MUTED`, so discussion batches, mentions and scheduled sharing start no model work, run feedback is not sent and an active background turn is aborted by the existing configuration check. `groupDecision` reports `muted` with no due time, and after the mute ends a batch requires a message newer than `muteEndedAt`, so the muted backlog is never answered automatically. Muted groups leave the cross-chat send directory and routed sends recheck the mute. `GROUP_MUTED` is a cancellation for group, routed-file and scheduled delivery paths, and a `group_push_failed` that races with a known mute records `group_reply_skipped` instead of `SEND_FAILED`. Notices without an owner record `notice_unhandled` with fixed `notice_type:sub_type` tokens only.
 
 ### Per-conversation scheduled search and sharing
 

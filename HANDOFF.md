@@ -45,6 +45,8 @@ Source changes awaiting `docker compose up -d --build --no-deps bot` (applicatio
 - Scheduled sharing turns emit the same run feedback as discussion batches under the source `toolMonitor` switch.
 - QQ image download failures now separate redirects (`IMAGE_REDIRECT_REJECTED`) from expiry/rejection and record the HTTP status, including inline `get_message_detail` preview failures (`mcp_image_failed`). Metadata-only inspection of the affected group showed failing JPEG and working PNG pointers share host, appid, rkey length and parameters; after deployment, reproduce one JPEG read and check `/debug` for the code and status before choosing a fix.
 
+- Bot mutes are tracked from `group_ban` notices and a read-only `get_group_member_info` check on startup/reconnect: muted groups keep collecting but start no model work, are never stopped with `SEND_FAILED`, and resume on the next new message after the lift. The gateway's notice and member-info field names are unverified; after a real mute, check `/debug` for `group_mute_changed`, `group_mute_check_failed` or `notice_unhandled` (fixed type tokens only).
+
 Offline checks pass; no service was restarted and no live QQ/model/browser action was taken. The operator validates live file delivery (including `/debug`), cross-turn file notices and scheduled-sharing feedback after deployment.
 
 ## Notes and file storage paths
