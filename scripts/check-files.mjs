@@ -72,7 +72,7 @@ try {
     assert.deepEqual((await resolveReplyFile(scope, 'native-copy.png', store, () => true)).bytes, png);
     await assert.rejects(resolveReplyMedia(scope, { type: 'image', asset_id: assetId }, { store, savedImages }, () => true,
       { crossConversation: true }), /CROSS_CONVERSATION_ASSET_DISABLED/);
-    assert.equal((await callReplyBridge(nativeBridge.path, { turn_id: nativeTurn.turn.id, part_id: 1,
+    assert.equal((await callReplyBridge(nativeBridge.path, { turn_id: nativeTurn.turn.id, 
       media: { type: 'image', asset_id: assetId } })).sent, true);
     assert.equal((await callReplyBridge(nativeBridge.path, { turn_id: randomUUID(), action: 'import_generated_images' })).code, 'REPLY_TURN_EXPIRED');
     await nativeTurn.close();
@@ -240,10 +240,9 @@ try {
   const hub = new MediaTurnHub(); const watch = hub.watch.bind(hub);
   const realStages = new TurnImages({ savedImages, eventSocket: bridge.path, watch });
   try {
-    const part = { turn_id: binding.turn.id, part_id: 1, media: { type: 'image', file_name: 'saved.png' } };
-    assert((await callReplyBridge(bridge.path, part)).ok); assert((await callReplyBridge(bridge.path, part)).ok);
+    const part = { turn_id: binding.turn.id, media: { type: 'image', file_name: 'saved.png' } };
+    assert((await callReplyBridge(bridge.path, part)).ok);
     assert.equal(delivered.length, 1); assert.equal(delivered[0].media.file_name, 'saved.png');
-    assert.equal((await callReplyBridge(bridge.path, { ...part, media: { type: 'image', file_name: 'private.png' } })).code, 'REPLY_PART_CONFLICT');
     const image = await realStages.save(scope, png, { turnId: binding.turn.id, source: { kind: 'webpage_screenshot' } });
     const released = await watch(bridge.path, binding.turn.id, async () => {});
     await released.close(); await realStages.ensure(scope, binding.turn.id);

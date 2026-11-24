@@ -113,7 +113,7 @@ try {
     assert(Object.hasOwn(toolPolicy(), name)); assert(toolApprovals().enabled_tools.includes(name));
   }
   const token = binding.turn.id;
-  assert.equal((await callReplyBridge(bridge.path, { turn_id: token, part_id: 1, kind: 'message', text: 'blocked' })).code, 'TURN_ACTION_NOT_ALLOWED');
+  assert.equal((await callReplyBridge(bridge.path, { turn_id: token, kind: 'message', text: 'blocked' })).code, 'TURN_ACTION_NOT_ALLOWED');
   inbox.add('large', 'message', async () => ({ text: 'x'.repeat(24000) }));
   const blocks = await registered.get('check_pending_events')({ turn_id: token });
   assert.equal(blocks[0].single().events[0].data.text.length, 24000);

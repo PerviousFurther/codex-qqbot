@@ -66,28 +66,26 @@ try {
     const resolved = spec ? await resolveReplyMedia(scope, spec, { store, savedImages }, active) : undefined;
     await delivery.send(scope, { text, media: resolved }, { isActive: active });
   } });
-  const args = { turn_id: binding.turn.id, part_id: 1, text: `${before}![local](asset://${asset.asset_id})${after}` };
+  const args = { turn_id: binding.turn.id, text: `${before}![local](asset://${asset.asset_id})${after}` };
   const sent = await callReplyBridge(bridge.path, args);
   assert.equal(sent.messages_sent, 3); assert.equal(uploads, 1);
   assert.deepEqual(submissions, [{ type: 'markdown', text: before }, { type: 'media' }, { type: 'markdown', text: after }]);
-  assert.deepEqual(await callReplyBridge(bridge.path, args), sent); assert.equal(submissions.length, 3);
-  assert.equal((await callReplyBridge(bridge.path, { ...args, text: 'conflict' })).code, 'REPLY_PART_CONFLICT');
   const remote = '![](https://not-in-download-allowlist.example/image.gif)';
-  await callReplyBridge(bridge.path, { ...args, part_id: 2, text: remote });
+  await callReplyBridge(bridge.path, { ...args, text: remote });
   assert.equal(submissions.at(-1).text, remote); assert.equal(uploads, 1);
   await binding.close();
 
   // Paragraph submessages of one call are spaced by the fixed gap; the first is immediate.
   const times = []; const started = Date.now();
   const paced = bridge.bind({ id: randomUUID(), send: async () => { times.push(Date.now() - started); } });
-  assert.equal((await callReplyBridge(bridge.path, { turn_id: paced.turn.id, part_id: 1, text: '一\n\n二\n\n三' })).messages_sent, 3);
+  assert.equal((await callReplyBridge(bridge.path, { turn_id: paced.turn.id, text: '一\n\n二\n\n三' })).messages_sent, 3);
   assert.equal(times.length, 3); assert.ok(times[0] < 400);
   for (let i = 1; i < 3; i++) assert.ok(times[i] - times[i - 1] >= 490, `gap ${times[i] - times[i - 1]}`);
   await paced.close();
   // Stopping during the pause sends nothing further.
   let stoppedCalls = 0;
   const stopped = bridge.bind({ id: randomUUID(), send: async () => { stoppedCalls++; } });
-  const pending = callReplyBridge(bridge.path, { turn_id: stopped.turn.id, part_id: 1, text: 'a\n\nb' });
+  const pending = callReplyBridge(bridge.path, { turn_id: stopped.turn.id, text: 'a\n\nb' });
   await new Promise(resolve => setTimeout(resolve, 200)); stopped.turn.failed = true;
   assert.equal((await pending).code, 'REPLY_TURN_EXPIRED'); assert.equal(stoppedCalls, 1);
   await stopped.close();
@@ -95,12 +93,11 @@ try {
   for (const failure of [new Error('REPLY_DELIVERY_UNKNOWN'), Object.assign(new Error('IMAGE_TOO_LARGE'), { replyNotSubmitted: true })]) {
     let calls = 0;
     const partial = bridge.bind({ id: randomUUID(), send: async () => { if (++calls === 2) throw failure; } });
-    const args = { turn_id: partial.turn.id, part_id: 1, text: `before ![](asset://${id}) after` };
+    const args = { turn_id: partial.turn.id, text: `before ![](asset://${id}) after` };
     assert.equal((await callReplyBridge(bridge.path, args)).code, failure.message);
     assert.equal(partial.turn.answerSent, 1); assert.equal(partial.turn.failed, true);
-    await callReplyBridge(bridge.path, args); assert.equal(calls, 2);
-    assert.equal((await callReplyBridge(bridge.path, { ...args, part_id: 2, text: 'no compensation' })).code, 'REPLY_TURN_EXPIRED');
+    assert.equal((await callReplyBridge(bridge.path, { ...args, text: 'no compensation' })).code, 'REPLY_TURN_EXPIRED');
     assert.equal(calls, 2); await partial.close();
   }
-  console.log('Offline reply checks passed: ordered paragraph/Markdown/media parts with 500 ms gaps, client-side remote links, scoped assets, code literals, idempotency and partial-failure stop.');
+  console.log('Offline reply checks passed: ordered paragraph/Markdown/media parts with 500 ms gaps, client-side remote links, scoped assets, code literals, backend call order and partial-failure stop.');
 } finally { await bridge?.close(); await rm(root, { recursive: true, force: true }); }

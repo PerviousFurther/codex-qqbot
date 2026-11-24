@@ -62,10 +62,10 @@ try {
   const sent = []; let verified = false;
   const adapter = { reset: async () => {}, close: async () => {}, run: async options => {
     const bridge = new ReplyBridge(); const binding = bridge.bind({ id: 'fixture', send: options.onReply });
-    const args = { turn_id: 'fixture', part_id: 1, kind: 'message', media: { type: 'image', asset_id: exact.asset_id } };
+    const args = { turn_id: 'fixture', kind: 'message', media: { type: 'image', asset_id: exact.asset_id } };
     await assert.rejects(bridge.dispatch(args), error => error.message === 'IMAGE_TOO_LARGE' && error.replyNotSubmitted === true);
     assert.equal(binding.turn.failed, false); assert.equal(sent.length, 0);
-    await bridge.dispatch({ turn_id: 'fixture', part_id: 2, kind: 'message', text: '图片超过 16 MiB，请压缩后重发。' });
+    await bridge.dispatch({ turn_id: 'fixture', kind: 'message', text: '图片超过 16 MiB，请压缩后重发。' });
     verified = true; binding.close();
     return { sharedState: null, replyAnswerSent: 1 };
   } };
@@ -74,9 +74,9 @@ try {
   await controller.run(scope, 'fixture', {}, { onReply: async text => sent.push(text) });
   assert(verified); assert.deepEqual(sent, ['图片超过 16 MiB，请压缩后重发。']);
   const unsafe = new ReplyBridge(); const bound = unsafe.bind({ id: 'unsafe', send: async () => { throw new Error('IMAGE_TOO_LARGE'); } });
-  await assert.rejects(unsafe.dispatch({ turn_id: 'unsafe', part_id: 1, kind: 'message', text: 'attempt' }), /IMAGE_TOO_LARGE/);
+  await assert.rejects(unsafe.dispatch({ turn_id: 'unsafe', kind: 'message', text: 'attempt' }), /IMAGE_TOO_LARGE/);
   assert.equal(bound.turn.failed, true); // An untagged error could be a real submission failure.
-  await assert.rejects(unsafe.dispatch({ turn_id: 'unsafe', part_id: 2, kind: 'message', text: 'do not send' }), /REPLY_TURN_EXPIRED/);
+  await assert.rejects(unsafe.dispatch({ turn_id: 'unsafe', kind: 'message', text: 'do not send' }), /REPLY_TURN_EXPIRED/);
   console.log('Offline image checks passed: 5/16 MiB acquisition/storage, oversize metadata, pre-submit explanation and uncertain-send stop policy.');
 } finally {
   await controller?.close(); await messageImages.close();

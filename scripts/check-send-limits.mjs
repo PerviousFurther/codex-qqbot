@@ -121,7 +121,7 @@ try {
         const binding = sendingBridge.bind({id,send:async (_text,_target,media,isActive)=>{
           if (media) { admit(); await gate; assert(isActive()); delivered++; }
         }});
-        const args = {turn_id:id,part_id:1,...(inline
+        const args = {turn_id:id,...(inline
           ? {text:'![fixture](asset://'+'a'.repeat(32)+')'}
           : {media:{type:'image',asset_id:'a'.repeat(32)}})};
         const result = callReplyBridge(sendingBridge.path,args);
@@ -393,27 +393,28 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   let action; let failure; let replySchema;
   registerReplyTools((name, _description, _schema, run, onFailure) => { assert.equal(name, 'send_reply'); replySchema = z.object(_schema); action = run; failure = onFailure; }, bridge.path);
   assert.equal(replySchema.shape.kind, undefined);
-  const args = { turn_id: turnId, part_id: 1, target: 'current', text: 'not delivered' };
+  const args = { turn_id: turnId, target: 'current', text: 'not delivered' };
   rejectNext = limited();
   const raw = await callReplyBridge(bridge.path, args);
   assert.equal(raw.code, 'QQ_RATE_LIMITED'); assert.equal(raw.delivery, 'rejected');
   assert.equal(raw.platform.httpStatus, 429); assert.equal(raw.platform.traceId, 'fixture-trace');
   assert(!JSON.stringify(raw).includes('UNTRUSTED_BODY'));
   assert.equal(binding.turn.failed, false); assert.equal(binding.turn.currentRejected, true); assert.equal(response.failed, false);
-  // Reusing the rejected part ID returns the same result without resubmission.
-  const beforeRepeat = calls.length;
+  // Every call is a new submission; a rejection through the tool keeps its recovery guidance.
+  const chatCalls = () => calls.filter(call => call.target.targetId !== 'operator').length;
+  const beforeRepeat = chatCalls(); rejectNext = limited();
   await assert.rejects(action(args), error => {
     const result = failure(error).content[0].single();
     return result.code === 'QQ_RATE_LIMITED' && result.platform.httpStatus === 429 && result.recovery.includes('Do not') && result.rate_limited;
   });
-  assert.equal(calls.length, beforeRepeat);
+  assert.equal(chatCalls(), beforeRepeat + 1);
   const verbatim = '  标点，和换行。\n[资料](https://example.com) ' + '长回复'.repeat(800);
-  const longArgs = replySchema.parse({ ...args, part_id: 2, text: verbatim });
+  const longArgs = replySchema.parse({ ...args, text: verbatim });
   await action(longArgs); assert.equal(binding.turn.answerSent, 1);
   assert.equal(calls.at(-1).text, verbatim);
   // Uncertain delivery retains the normal terminal stop rule.
   rejectNext = Object.assign(new Error('timeout'), { httpStatus: 0 });
-  await assert.rejects(action({ ...args, part_id: 3, text: 'uncertain' }), /QQ_REPLY_FAILED/);
+  await assert.rejects(action({ ...args, text: 'uncertain' }), /QQ_REPLY_FAILED/);
   assert.equal(binding.turn.failed, true); assert.equal(response.failed, true);
   group = await controller.groupAccess.read(id); assert(!group.taskBlocked);
   // Current-chat rejection avoids compensation, while
@@ -479,15 +480,14 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
     controller.adapter.run = async options => {
       const token = randomUUID();
       interactionBinding = interactionBridge.bind({ id:token, send: options.onReply });
-      const call = (part_id, interaction, extra={}) => callReplyBridge(interactionBridge.path,
-        {turn_id:token,part_id,reaction:interaction,...extra});
+      const call = (_order, interaction, extra={}) => callReplyBridge(interactionBridge.path,
+        {turn_id:token,reaction:interaction,...extra});
       assert.equal((await call(1,poke,{text:'mixed'})).code,'REPLY_INTERACTION_INVALID');
       assert.equal((await call(1,poke,{target:'admin:1'})).code,'REPLY_INTERACTION_INVALID');
       const acceptedPoke = await call(1,poke);
       assert.deepEqual(acceptedPoke.reaction, poke);
       assert(acceptedPoke.ok); assert.equal(acceptedPoke.messages_sent,0); assert.equal(acceptedPoke.reactions_sent,1);
-      assert((await call(1,poke)).ok); assert.equal(interactionCalls.length,1);
-      assert.equal((await call(1,reaction)).code,'REPLY_PART_CONFLICT');
+      assert.equal(interactionCalls.length,1);
       const acceptedReaction = await call(2,reaction);
       assert.deepEqual(acceptedReaction.reaction, {...reaction,set:reaction.set??true});
       assert(acceptedReaction.ok); assert.equal(interactionCalls.length,2);
@@ -517,7 +517,7 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
     await controller.groupAccess.update(interactionGroup,row=>{row.listen=true;});
     await controller.messageRecords.clear(interactionScope);
     await assert.rejects(resolved.assertAccess(),/INTERACTION_MESSAGE_UNAVAILABLE/);
-    assert(!replySchema.safeParse({turn_id:randomUUID(),part_id:1,reaction:{...poke,emoji_id:'76'}}).success);
+    assert(!replySchema.safeParse({turn_id:randomUUID(),reaction:{...poke,emoji_id:'76'}}).success);
     rejectInteraction = null;
     const privateScope = 'c2c:sl~123456~654321';
     await controller.messageRecords.capture(privateScope, { kind:'c2c',senderId:'sl~123456~654321',messageId:'slmsg~-42',content:'fixture' },false);
@@ -615,7 +615,7 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
     assert.equal(group.pushPending, undefined); // Upload does not own the final-send reservation.
     assert.equal(value(await invoke('send_file', args)).status, 'sending');
     assert.equal(value(await invoke('send_file', { ...args, file_name: 'different.txt' })).code, 'FILE_SEND_CONFLICT');
-    const chat = await invoke('send_reply', { part_id: 1, text: 'chat while the file uploads' });
+    const chat = await invoke('send_reply', { text: 'chat while the file uploads' });
     assert.equal(value(chat).sent, true);
     assert(calls.some(call => call.action === 'send_group_msg'));
     assert(!calls.some(call => call.action === 'upload_group_file'));
@@ -624,7 +624,7 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
     release(); await submitSeen;
     assert(group.pushOwner.startsWith('file:'));
     let chatSettled = false;
-    const secondChat = invoke('send_reply', { part_id: 2, text: 'chat waits only for final submission' }).then(result => { chatSettled = true; return result; });
+    const secondChat = invoke('send_reply', { text: 'chat waits only for final submission' }).then(result => { chatSettled = true; return result; });
     await new Promise(resolve => setTimeout(resolve, 40)); assert.equal(chatSettled, false);
     releaseSubmit(); await jobs.queue.idle;
     assert.equal(value(await secondChat).sent, true); submitGate = null;
@@ -636,7 +636,6 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
     assert.deepEqual(value(await invoke('list_background_tasks', {})).tasks.map(task => [task.request_id, task.status, task.file_name]),
       [[request_id, 'sent', 'report.txt']]);
     assert.equal(binding.turn.answerSent, 3); // Two chat replies plus one accepted file.
-    assert.equal(binding.turn.attempts.size, 2); // File job did not occupy a reply part ID.
     const history = await records.find(scope, 'reply:' + (await records.database(scope)).prepare("SELECT substr(id,7) AS id FROM records LIMIT 1").get().id);
     assert(history.components.some(item => item.type === 'file' && item.filename === 'report.txt'));
     assert(!JSON.stringify(history).includes('fixture file body'));
@@ -663,7 +662,7 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
     assert.equal(calls.filter(call => call.action === 'upload_group_file').length, 2);
     assert.equal(binding.turn.failed, true); assert.equal(group.taskBlocked, 'SEND_FAILED');
     assert.equal(value(await invoke('send_file', { request_id: changedId, file_name: 'report.txt' })).status, 'failed');
-    assert.equal(value(await invoke('send_reply', { part_id: 3, text: 'must not send after failure' })).code, 'REPLY_TURN_EXPIRED');
+    assert.equal(value(await invoke('send_reply', { text: 'must not send after failure' })).code, 'REPLY_TURN_EXPIRED');
     await binding.close(); delete group.taskBlocked; // Synthetic operator restoration for the next isolated turn.
     const uncertainTurn = fileBridge.bind({ id: randomUUID(), files: fileTasks(jobs, routedFile) });
     try {
@@ -713,7 +712,7 @@ for (const [error, replyContinues, fileContinues] of [
     const binding = fixture.bind({ id: randomUUID(), send, files: fileTasks(jobs, send) });
     const args = file
       ? { turn_id: binding.turn.id, action: 'send_file', operation: 'start', request_id: randomUUID(), file_name: 'fixture.txt' }
-      : { turn_id: binding.turn.id, part_id: 1, text: 'one attempt' };
+      : { turn_id: binding.turn.id, text: 'one attempt' };
     try {
       if (file) {
         assert.equal(fixture.dispatch(args).status, 'pending');
@@ -723,18 +722,17 @@ for (const [error, replyContinues, fileContinues] of [
         assert.equal(notices.length, 1); assert.equal(notices[0].status, expected);
       } else {
         await assert.rejects(fixture.dispatch(args), result => result === error);
-        await assert.rejects(fixture.dispatch(args), result => result === error);
       }
       assert.equal(attempts, 1); assert.equal(binding.turn.answerSent, 0);
       const continues = file ? fileContinues : replyContinues;
       assert.equal(binding.turn.failed, !continues);
-      const next = () => fixture.dispatch({ turn_id: binding.turn.id, part_id: file ? 1 : 2, text: 'next part' });
+      const next = () => fixture.dispatch({ turn_id: binding.turn.id, text: 'next part' });
       if (continues) await next();
       else await assert.rejects(next(), /REPLY_TURN_EXPIRED/);
       assert.equal(attempts, continues ? 2 : 1);
     } finally { await binding.close(); }
     const fresh = fixture.bind({ id: randomUUID(), send });
-    try { await fixture.dispatch({ turn_id: fresh.turn.id, part_id: 1, text: 'new turn' }); }
+    try { await fixture.dispatch({ turn_id: fresh.turn.id, text: 'new turn' }); }
     finally { await fresh.close(); }
   }
 }
@@ -763,7 +761,7 @@ console.log('Shared delivery decisions: reply/file parity, upload versus submiss
   assert.equal(rateBinding.turn.failed, false); assert.equal(rateBinding.turn.currentRejected, true);
   const rateStatus = rateBridge.dispatch({ turn_id: 'file-rate', action: 'send_file', operation: 'status', request_id: ids[1] });
   assert.equal(rateStatus.code, 'QQ_RATE_LIMITED'); assert.equal(rateStatus.status, 'failed'); assert.equal(attempts, 1);
-  await rateBridge.dispatch({ turn_id: 'file-rate', part_id: 1, text: 'other authorized work can continue' });
+  await rateBridge.dispatch({ turn_id: 'file-rate', text: 'other authorized work can continue' });
   await rateBinding.close();
 }
 
@@ -789,7 +787,7 @@ for (const cancel of [false, true]) {
       files++;
     }) });
   binding.turn.watchers.add({ close: async () => { cleaned++; } });
-  const args = { turn_id: binding.turn.id, part_id: 1, media: { type: 'image', asset_id: 'a'.repeat(32) } };
+  const args = { turn_id: binding.turn.id, media: { type: 'image', asset_id: 'a'.repeat(32) } };
   const reply = fixture.dispatch(args); reply.catch(() => {});
   const request_id = randomUUID();
   fixture.dispatch({ turn_id: binding.turn.id, action: 'send_file', operation: 'start', request_id, file_name: 'fixture.txt' });
@@ -798,7 +796,7 @@ for (const cancel of [false, true]) {
   const settling = binding.close({ drain: true, signal: abort.signal }).then(() => { finished = true; });
   await Promise.resolve(); assert.equal(finished, false); assert.equal(cleaned, 0);
   assert.equal(fixture.active, binding.turn);
-  assert.throws(() => fixture.dispatch({ ...args, part_id: 2 }), /REPLY_TURN_EXPIRED/);
+  assert.throws(() => fixture.dispatch({ ...args }), /REPLY_TURN_EXPIRED/);
   assert.throws(() => fixture.dispatch({ turn_id: binding.turn.id, action: 'send_file', operation: 'start',
     request_id: randomUUID(), file_name: 'fixture.txt' }), /REPLY_TURN_EXPIRED/);
   assert.deepEqual(fixture.dispatch({ turn_id: binding.turn.id, action: 'media_check' }), { ok: true });

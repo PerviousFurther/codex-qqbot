@@ -24,7 +24,7 @@ const adapter = { reset: async () => {}, close: async () => {}, run: async optio
   assert(!ids.includes(groupAlias('source'))); // The source is represented only as current.
   for (const name of ['denied', 'disabled', 'paused', 'busy']) assert(!ids.includes(groupAlias(name)));
   const bridge = new ReplyBridge(); const binding = bridge.bind({ id: 'fixture', send: options.onReply });
-  const part = (part_id, target, text = 'same public announcement', media) => bridge.dispatch({ turn_id: 'fixture', part_id, target, text, media });
+  const part = (_order, target, text = 'same public announcement', media) => bridge.dispatch({ turn_id: 'fixture', target, text, media });
   if (phase === 'broadcast') {
     await part(1, groupAlias('one')); await part(2, groupAlias('two')); await part(3, privateAlias('person'));
     assert.equal(binding.turn.answerSent, 0); assert.equal(binding.turn.routedSent, 3);
@@ -201,10 +201,10 @@ try {
     const endpoints = new Map();
     registerReplyTools(toolRegistrar({ registerTool: (name, options, action) => endpoints.set(name, { options, action }) }, toolPolicy(false, true)), bridge.path);
     const endpoint = endpoints.get('send_reply');
-    const args = z.object(endpoint.options.inputSchema).parse({ turn_id, part_id: 1, target: 'qq:654321', text: 'public fixture announcement' });
+    const args = z.object(endpoint.options.inputSchema).parse({ turn_id, target: 'qq:654321', text: 'public fixture announcement' });
     const first = await endpoint.action(args);
     assert.equal(JSON.parse(first.content[0].text).sent, true);
-    assert.deepEqual(await endpoint.action(args), first);
+    assert(!('part_id' in args));
     assert.deepEqual(delivered, [{ scope: `c2c:${admin}`, text: args.text }]);
     await directory.send('qq:777777', 'known private contact');
     assert.equal(delivered.at(-1).scope, `c2c:${person}`);
