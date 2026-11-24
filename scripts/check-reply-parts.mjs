@@ -77,6 +77,21 @@ try {
   assert.equal(submissions.at(-1).text, remote); assert.equal(uploads, 1);
   await binding.close();
 
+  // Paragraph submessages of one call are spaced by the fixed gap; the first is immediate.
+  const times = []; const started = Date.now();
+  const paced = bridge.bind({ id: randomUUID(), send: async () => { times.push(Date.now() - started); } });
+  assert.equal((await callReplyBridge(bridge.path, { turn_id: paced.turn.id, part_id: 1, text: '一\n\n二\n\n三' })).messages_sent, 3);
+  assert.equal(times.length, 3); assert.ok(times[0] < 400);
+  for (let i = 1; i < 3; i++) assert.ok(times[i] - times[i - 1] >= 490, `gap ${times[i] - times[i - 1]}`);
+  await paced.close();
+  // Stopping during the pause sends nothing further.
+  let stoppedCalls = 0;
+  const stopped = bridge.bind({ id: randomUUID(), send: async () => { stoppedCalls++; } });
+  const pending = callReplyBridge(bridge.path, { turn_id: stopped.turn.id, part_id: 1, text: 'a\n\nb' });
+  await new Promise(resolve => setTimeout(resolve, 200)); stopped.turn.failed = true;
+  assert.equal((await pending).code, 'REPLY_TURN_EXPIRED'); assert.equal(stoppedCalls, 1);
+  await stopped.close();
+
   for (const failure of [new Error('REPLY_DELIVERY_UNKNOWN'), Object.assign(new Error('IMAGE_TOO_LARGE'), { replyNotSubmitted: true })]) {
     let calls = 0;
     const partial = bridge.bind({ id: randomUUID(), send: async () => { if (++calls === 2) throw failure; } });
@@ -87,5 +102,5 @@ try {
     assert.equal((await callReplyBridge(bridge.path, { ...args, part_id: 2, text: 'no compensation' })).code, 'REPLY_TURN_EXPIRED');
     assert.equal(calls, 2); await partial.close();
   }
-  console.log('Offline reply checks passed: ordered Markdown/media, client-side remote links, scoped assets, code literals, idempotency and partial-failure stop.');
+  console.log('Offline reply checks passed: ordered paragraph/Markdown/media parts with 500 ms gaps, client-side remote links, scoped assets, code literals, idempotency and partial-failure stop.');
 } finally { await bridge?.close(); await rm(root, { recursive: true, force: true }); }
