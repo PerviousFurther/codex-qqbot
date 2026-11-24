@@ -79,7 +79,7 @@ try {
     }
     const projection = contentCodecs.value('message.record', retained).to('message.content').single();
     const model = agentInput(group ? { groupContext: { messages: [{ message: projection }] } } : { messageContent: projection });
-    assert(model.includes('QQ interaction'));
+    assert(model.includes('QQ reaction'));
     assert(!model.includes('PRIVATE_SUFFIX')); assert(!model.includes('gchat.qpic.cn'));
     if (type !== 'poke') {
       assert(model.includes('record_ref | slmsg~-42 | reaction'));
@@ -87,7 +87,7 @@ try {
     }
     for (const value of [captured, retained, projection]) {
       assert([...recordComponents(value), value].some(part => part.source === 'qq_interaction_notice'));
-      assert(JSON.stringify(value).includes('QQ interaction'));
+      assert(JSON.stringify(value).includes('QQ reaction'));
       assert(!JSON.stringify(value).includes('PRIVATE_SUFFIX'));
       assert(!JSON.stringify(value).includes('gchat.qpic.cn'));
       if (type !== 'poke') {

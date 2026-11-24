@@ -251,7 +251,7 @@ await transport.send({scope:'group',targetId:'sl~123456~777777'}, {interaction:{
 assert.deepEqual(calls.at(-1), {action:'group_poke',params:{group_id:777777,user_id:654321}});
 await transport.send({scope:'c2c',targetId:'sl~123456~654321'}, {interaction:{type:'poke',sender:654321}}, guards);
 assert.deepEqual(calls.at(-1), {action:'friend_poke',params:{user_id:654321}});
-await transport.send({scope:'group',targetId:'sl~123456~777777'}, {interaction:{type:'reaction',messageId:-42,emojiId:'76',set:false}}, guards);
+await transport.send({scope:'group',targetId:'sl~123456~777777'}, {interaction:{type:'emoji',messageId:-42,emojiId:'76',set:false}}, guards);
 assert.deepEqual(calls.at(-1), {action:'set_msg_emoji_like',params:{message_id:-42,emoji_id:'76',set:false}});
 const commandMenu = { rows: [[{ label: '编辑角色', command: '/persona custom ', enter: false }],
   [{ label: '下一页', command: '/models 2' }, { label: '返回', command: '/settings' }]] };
@@ -459,9 +459,9 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   const resolvedNotice = await resolveReplyInteraction(interactionScope, noticePoke, controller, async () => {});
   assert.equal(resolvedNotice.sender, 654321); assert.equal(resolvedNotice.messageId, null);
   await assert.rejects(resolveReplyInteraction(interactionScope,
-    { ...noticePoke, type: 'reaction', emoji_id: '76' }, controller, async () => {}), /REPLY_INTERACTION_INVALID/);
+    { ...noticePoke, type: 'emoji', emoji_id: '76' }, controller, async () => {}), /REPLY_INTERACTION_INVALID/);
   const poke = { type:'poke', message_id:'slmsg~-42' };
-  const reaction = { type:'reaction', message_id:'slmsg~-42', emoji_id:'76', set:false };
+  const reaction = { type:'emoji', message_id:'slmsg~-42', emoji_id:'76', set:false };
   const interactionCalls = []; let archived = 0; let rejectInteraction = null;
   const interactionDelivery = new ChatDelivery({ diagnostics: new DeliveryDiagnostics(), assertCanContinue: async () => {},
     notifyAdmins: async () => {}, rememberReply: async () => { archived++; }, transport: async (_target, content, guards) => {
@@ -480,16 +480,16 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
       const token = randomUUID();
       interactionBinding = interactionBridge.bind({ id:token, send: options.onReply });
       const call = (part_id, interaction, extra={}) => callReplyBridge(interactionBridge.path,
-        {turn_id:token,part_id,interaction,...extra});
+        {turn_id:token,part_id,reaction:interaction,...extra});
       assert.equal((await call(1,poke,{text:'mixed'})).code,'REPLY_INTERACTION_INVALID');
       assert.equal((await call(1,poke,{target:'admin:1'})).code,'REPLY_INTERACTION_INVALID');
       const acceptedPoke = await call(1,poke);
-      assert.deepEqual(acceptedPoke.interaction, poke);
-      assert(acceptedPoke.ok); assert.equal(acceptedPoke.messages_sent,0); assert.equal(acceptedPoke.interactions_sent,1);
+      assert.deepEqual(acceptedPoke.reaction, poke);
+      assert(acceptedPoke.ok); assert.equal(acceptedPoke.messages_sent,0); assert.equal(acceptedPoke.reactions_sent,1);
       assert((await call(1,poke)).ok); assert.equal(interactionCalls.length,1);
       assert.equal((await call(1,reaction)).code,'REPLY_PART_CONFLICT');
       const acceptedReaction = await call(2,reaction);
-      assert.deepEqual(acceptedReaction.interaction, {...reaction,set:reaction.set??true});
+      assert.deepEqual(acceptedReaction.reaction, {...reaction,set:reaction.set??true});
       assert(acceptedReaction.ok); assert.equal(interactionCalls.length,2);
       rejectInteraction = limited();
       assert.equal((await call(3,poke)).code,'QQ_RATE_LIMITED');
@@ -517,7 +517,7 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
     await controller.groupAccess.update(interactionGroup,row=>{row.listen=true;});
     await controller.messageRecords.clear(interactionScope);
     await assert.rejects(resolved.assertAccess(),/INTERACTION_MESSAGE_UNAVAILABLE/);
-    assert(!replySchema.safeParse({turn_id:randomUUID(),part_id:1,interaction:{...poke,emoji_id:'76'}}).success);
+    assert(!replySchema.safeParse({turn_id:randomUUID(),part_id:1,reaction:{...poke,emoji_id:'76'}}).success);
     rejectInteraction = null;
     const privateScope = 'c2c:sl~123456~654321';
     await controller.messageRecords.capture(privateScope, { kind:'c2c',senderId:'sl~123456~654321',messageId:'slmsg~-42',content:'fixture' },false);
