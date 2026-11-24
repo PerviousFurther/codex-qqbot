@@ -29,6 +29,18 @@ assert.deepEqual(replyParts(`![a](/assets/${id})![b](attachment://audio/${id})`)
 ]);
 assert.deepEqual(replyParts(`![a](asset://${id} \"a (title)\")`), [{ text: '', media }]);
 assert.deepEqual(replyParts('caption', media), [{ text: 'caption' }, { text: '', media }]);
+// Blank lines outside fenced code split paragraphs into separate verbatim messages.
+assert.deepEqual(replyParts('第一段\n第二行\n\n  第二段 **粗体**\n \t\n\n第三段\n'), [
+  { text: '第一段\n第二行' }, { text: '  第二段 **粗体**' }, { text: '第三段\n' },
+]);
+assert.deepEqual(replyParts('\n\n只有一段\n\n\n'), [{ text: '只有一段' }]);
+assert.deepEqual(replyParts('说明\n\n```js\na();\n\nb();\n```\n\n结尾'), [
+  { text: '说明' }, { text: '```js\na();\n\nb();\n```' }, { text: '结尾' },
+]);
+assert.deepEqual(replyParts('未闭合 `代码\n\n下一段`'), [{ text: '未闭合 `代码' }, { text: '下一段`' }]);
+assert.deepEqual(replyParts(`图前\n\n说明![a](asset://${id})图后\n\n结尾`, media), [
+  { text: '图前' }, { text: '说明' }, { text: '', media }, { text: '图后' }, { text: '结尾' }, { text: '', media },
+]);
 for (const path of ['/tmp/private.png', 'file:///data/image.jpg', '../image.png', 'asset://missing']) {
   assert.throws(() => replyParts(`before ![local](${path}) after`), /REPLY_LOCAL_MEDIA_UNAVAILABLE/);
 }
