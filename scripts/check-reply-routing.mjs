@@ -169,7 +169,7 @@ try {
   const { ReplyRouting } = await import('../lib/reply-routing.mjs');
   const { snowIdentity, snowRecipient } = await import('../lib/snowluma-identity.mjs');
   const { registerReplyTools } = await import('../lib/tools/replies.mjs');
-  const { toolRegistrar } = await import('../lib/tools/register.mjs');
+  const { toolRegistrar, bridgeTurn } = await import('../lib/tools/register.mjs');
   const { toolPolicy } = await import('../lib/tool-policy.mjs');
   const { z } = await import('zod');
   const account = '123456', admin = snowIdentity(account, '654321'), person = snowIdentity(account, '777777');
@@ -199,12 +199,12 @@ try {
   const binding = bridge.bind({ id: turn_id, send: (text, target, media, active) => directory.send(target, text, media, active) });
   try {
     const endpoints = new Map();
-    registerReplyTools(toolRegistrar({ registerTool: (name, options, action) => endpoints.set(name, { options, action }) }, toolPolicy(false, true)), bridge.path);
+    registerReplyTools(toolRegistrar({ registerTool: (name, options, action) => endpoints.set(name, { options, action }) }, toolPolicy(false, true), { currentTurn: bridgeTurn(bridge.path) }), bridge.path);
     const endpoint = endpoints.get('send_reply');
-    const args = z.object(endpoint.options.inputSchema).parse({ turn_id, target: 'qq:654321', text: 'public fixture announcement' });
+    const args = z.object(endpoint.options.inputSchema).parse({ target: 'qq:654321', text: 'public fixture announcement' });
     const first = await endpoint.action(args);
     assert.equal(JSON.parse(first.content[0].text).sent, true);
-    assert(!('part_id' in args));
+    assert(!('part_id' in args) && !('turn_id' in endpoint.options.inputSchema));
     assert.deepEqual(delivered, [{ scope: `c2c:${admin}`, text: args.text }]);
     await directory.send('qq:777777', 'known private contact');
     assert.equal(delivered.at(-1).scope, `c2c:${person}`);

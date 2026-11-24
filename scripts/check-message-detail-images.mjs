@@ -9,7 +9,7 @@ import { MessageImages } from '../lib/message-images.mjs';
 import { MessageRecords } from '../lib/message-records.mjs';
 import { registerMessageTools } from '../lib/tools/messages.mjs';
 import { registerMessageImageTools } from '../lib/tools/message-images.mjs';
-import { toolRegistrar } from '../lib/tools/register.mjs';
+import { toolRegistrar, bridgeTurn } from '../lib/tools/register.mjs';
 import { scopeId } from '../lib/policy.mjs';
 import { z } from 'zod';
 import { normalizeQQMessage } from '../lib/message-elements.mjs';
@@ -100,7 +100,7 @@ try {
     const forwardTools = new Map();
     const registerForward = toolRegistrar({ registerTool(name, options, action) {
       forwardTools.set(name, { schema: z.object(options.inputSchema), action });
-    } }, { get_message_detail: {}, get_audio_detail: {} });
+    } }, { get_message_detail: {}, get_audio_detail: {} }, { currentTurn: bridgeTurn(bridge.path) });
     const close = registerMessageTools(registerForward, { scope: snowScope, store, records, messageImages: images,
       contextAccess: new ContextAccess({ scope: snowScope, store, eventSocket: bridge.path }) });
     const read = args => forwardTools.get('get_message_detail').action(forwardTools.get('get_message_detail').schema.parse({ turn_id: turnId, ...args }));
@@ -206,7 +206,11 @@ try {
         db.prepare('SELECT received FROM records WHERE id=?').get(first.parent).received);
       // Invalid turns and missing/old acquisition keys never reach the SDK.
       let next = await receive();
-      assert.equal(page(await read({ id: next.id, turn_id: randomUUID() })).code, 'REPLY_TURN_EXPIRED');
+      const staleTools = new Map();
+      registerMessageTools(toolRegistrar({ registerTool(name, options, action) { staleTools.set(name, action); } },
+        { get_message_detail: {}, get_audio_detail: {} }, { currentTurn: async () => randomUUID() }),
+      { scope: snowScope, store, records, messageImages: images, contextAccess: new ContextAccess({ scope: snowScope, store, eventSocket: bridge.path }) });
+      assert.equal(page(await staleTools.get('get_message_detail')({ id: next.id, include_images: false })).code, 'REPLY_TURN_EXPIRED');
       assert.equal(page(await read({ id: 'forward:' + 'a'.repeat(32) })).code, 'FORWARD_REFERENCE_UNAVAILABLE');
       assert.equal(calls.length, 2);
       duringRead = async () => store.write(path, { allowed: true, listen: false });

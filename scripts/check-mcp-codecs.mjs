@@ -62,7 +62,7 @@ for (const group of [false, true]) for (const replies of [false, true]) {
 }
 
 // Exercise actual mixed-media and custom failure handlers through the endpoint.
-registerWebTools(toolRegistrar(server, toolPolicy()), {
+registerWebTools(toolRegistrar(server, toolPolicy(), { currentTurn: async () => 'fixture' }), {
   scope: 'group:fixture', store: { root: '/fixture', read: async () => ({ allowed: true }) },
   webSession: {
     readMedia: async () => ({ image: image.bytes, seconds: 1, capture: 'video_element', url: 'https://github.com/fixture' }),
@@ -96,9 +96,30 @@ console.log('MCP codecs: offline endpoint checks passed.');
       const app = createBotMcp({ scope: `${group ? 'group' : 'c2c'}:fixture`, store: new Store(root),
         eventSocket: '/fixture-events', replySocket: replies ? '/fixture-replies' : null });
       assert.deepEqual(Object.keys(app.server._registeredTools).sort(), Object.keys(toolPolicy(group, replies)).sort());
+      // turn_id is never part of a published schema; the registrar injects it.
+      for (const [name, tool] of Object.entries(app.server._registeredTools))
+        assert(!Object.hasOwn(tool.inputSchema?.shape ?? tool.inputSchema ?? {}, 'turn_id'), name);
       await app.close();
     }
   } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+// Required turn fields get the resolved turn and ignore a model-supplied value;
+// optional ones stay undefined when no turn is bound.
+{
+  const { z } = await import('zod');
+  const seen = []; let bound = 'bound-turn';
+  const turnTools = new Map();
+  const turnRegister = toolRegistrar({ registerTool(name, options, action) { turnTools.set(name, { options, action }); } },
+    { required: {}, optional: {} }, { currentTurn: async () => { if (!bound) throw new Error('REPLY_TURN_EXPIRED'); return bound; } });
+  turnRegister('required', '', { turn_id: z.string(), x: z.number() }, async args => { seen.push(args); return []; });
+  turnRegister('optional', '', { turn_id: z.string().optional() }, async args => { seen.push(args); return []; });
+  assert.deepEqual(Object.keys(turnTools.get('required').options.inputSchema), ['x']);
+  await turnTools.get('required').action({ x: 1, turn_id: 'model-guess' });
+  assert.deepEqual(seen.at(-1), { x: 1, turn_id: 'bound-turn' });
+  bound = null;
+  assert.equal(JSON.parse((await turnTools.get('required').action({ x: 1 })).content[0].text).code, 'REPLY_TURN_EXPIRED');
+  await turnTools.get('optional').action({}); assert.deepEqual(seen.at(-1), {});
 }
 
 // Preserve safe native and nested acquisition codes at the MCP consumer boundary.

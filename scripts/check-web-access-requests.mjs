@@ -143,13 +143,13 @@ try {
   await cancelledTurn.close();
 
   const endpoints = new Map(); let requestedHost, requestedTurn;
-  registerWebTools(toolRegistrar({ registerTool(name, _options, run) { endpoints.set(name, run); } }, toolPolicy()), {
+  registerWebTools(toolRegistrar({ registerTool(name, _options, run) { endpoints.set(name, run); } }, toolPolicy(), { currentTurn: async () => 'tool-turn' }), {
     scope: 'group:fixture', store: { root, read: async () => ({ allowed: true }) }, stageImages: {},
     webSession: { readPage: async (turnId, { url }) => authorizePublicURL(url, { requestDomain: async value => {
       requestedHost = value; requestedTurn = turnId; return 'denied';
     } }) },
   });
-  const failedRead = await endpoints.get('read_webpage')({ url: 'https://blocked.example/private-path?SECRET_QUERY', turn_id: 'tool-turn' });
+  const failedRead = await endpoints.get('read_webpage')({ url: 'https://blocked.example/private-path?SECRET_QUERY' });
   assert(failedRead.isError);
   assert.equal(requestedHost, 'blocked.example'); assert.equal(requestedTurn, 'tool-turn');
   assert.equal(JSON.parse(failedRead.content[0].text).code, 'WEB_APPROVAL_DENIED');

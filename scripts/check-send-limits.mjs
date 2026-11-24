@@ -542,7 +542,7 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   const { ReplyRouting } = await import('../lib/reply-routing.mjs');
   const { groupTaskAccess } = await import('../lib/group-policy.mjs');
   const { registerSendFileTool } = await import('../lib/tools/send-files.mjs');
-  const { toolRegistrar } = await import('../lib/tools/register.mjs');
+  const { toolRegistrar, bridgeTurn } = await import('../lib/tools/register.mjs');
   const { toolPolicy } = await import('../lib/tool-policy.mjs');
   const { MessageRecords } = await import('../lib/message-records.mjs');
   const { ConversationEvents } = await import('../lib/conversation-events.mjs');
@@ -603,9 +603,9 @@ assert.deepEqual(calls.slice(before).map(x=>x.action),['upload_file_stream']);
   const binding = fileBridge.bind({ id: turn_id, send: (text, _target, _media, active) => replies.sendPart(text, active),
     files: fileTasks(jobs, routedFile) });
   const endpoints = new Map();
-  const register = toolRegistrar({ registerTool(name, options, action) { endpoints.set(name, { schema: z.object(options.inputSchema), action }); } }, toolPolicy(false, true));
+  const register = toolRegistrar({ registerTool(name, options, action) { endpoints.set(name, { schema: z.object(options.inputSchema), action }); } }, toolPolicy(false, true), { currentTurn: bridgeTurn(fileBridge.path) });
   registerSendFileTool(register, fileBridge.path); registerReplyTools(register, fileBridge.path);
-  const invoke = (name, args) => { const tool = endpoints.get(name); return tool.action(tool.schema.parse({ turn_id, ...args })); };
+  const invoke = (name, args) => { const tool = endpoints.get(name); return tool.action(tool.schema.parse(args)); };
   const value = result => JSON.parse(result.content[0].text);
   try {
     const request_id = randomUUID();

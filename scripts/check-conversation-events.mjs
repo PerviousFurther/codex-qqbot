@@ -207,7 +207,7 @@ try {
     onEvents: async () => ({ ok: true, events: [{ kind: 'fixture' }] }) });
   await until(() => session.turn?.id);
   assert.equal((await callReplyBridge(bridge.path, { action: 'check_pending_events', turn_id: bridge.active.id })).events[0].kind, 'fixture');
-  assert(turnCalls[0].params.input[0].text.includes('Current-turn event channel:'));
+  assert(!turnCalls[0].params.input[0].text.includes(bridge.active.id)); // The turn token is not model input.
   assert(turnCalls[0].params.input[0].text.startsWith('[Message | readable-event]\n  event body\nsecond line  '));
   assert(!turnCalls[0].params.input[0].text.includes('unused raw fallback'));
   assert(!turnCalls[0].params.input[0].text.includes('"components"'));

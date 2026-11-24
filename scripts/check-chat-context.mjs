@@ -9,7 +9,7 @@ import { VideoController } from '../lib/controller.mjs';
 import { scopeId } from '../lib/policy.mjs';
 import { ReplyBridge, callReplyBridge } from '../lib/reply-bridge.mjs';
 import { registerChatContextTools } from '../lib/tools/chat-context.mjs';
-import { toolRegistrar } from '../lib/tools/register.mjs';
+import { toolRegistrar, bridgeTurn } from '../lib/tools/register.mjs';
 import { toolPolicy } from '../lib/tool-policy.mjs';
 import { ContextAccess } from '../lib/context-access.mjs';
 import { registerMessageTools } from '../lib/tools/messages.mjs';
@@ -152,7 +152,7 @@ try {
   const turnId = randomUUID(); const session = controller.chatContext.session(source, check);
   const binding = bridge.bind({ id: turnId, chatContext: session });
   const tools = new Map();
-  registerChatContextTools(toolRegistrar({ registerTool(name, options, action) { tools.set(name, { options, action }); } }, toolPolicy()), bridge.path);
+  registerChatContextTools(toolRegistrar({ registerTool(name, options, action) { tools.set(name, { options, action }); } }, toolPolicy(), { currentTurn: bridgeTurn(bridge.path) }), bridge.path);
   const listed = await tools.get('list_context_chats').action({ turn_id: turnId, offset: 0, limit: 20 });
   assert(!listed.isError);
   const alias = JSON.parse(listed.content[0].text).items.find(row => row.kind === 'group').id;
@@ -178,7 +178,8 @@ await assert.rejects(owner.search('赞',async()=>{}),/SNOWLUMA_CONNECTION_UNAVAI
   controller.searchFaces=(query,check,signal)=>owner.search(query,check,signal);
   const lookup = await tools.get('search_qq_faces').action({turn_id:turnId,query:'赞'});
   assert(!lookup.isError); assert.equal(JSON.parse(lookup.content[0].text).items[0].name,'赞');
-  assert((await tools.get('search_qq_faces').action({turn_id:randomUUID(),query:'赞'})).isError);
+  // A model-supplied turn_id is ignored; the registrar injects the bound turn.
+  assert(!(await tools.get('search_qq_faces').action({turn_id:randomUUID(),query:'赞'})).isError);
   c.client.searchSysFaces=async()=>{active=false;return {faces:[face]};};
   assert((await tools.get('search_qq_faces').action({turn_id:turnId,query:'赞'})).isError);
   active=true; delete controller.searchFaces;
@@ -259,7 +260,6 @@ await assert.rejects(owner.search('赞',async()=>{}),/SNOWLUMA_CONNECTION_UNAVAI
   const continued = await searchTool.action({ turn_id: turnId, target: alias, cursor: searched.nextCursor });
   assert(!continued.isError); assert.equal(JSON.parse(continued.content[0].text).status, 'gateway_exhausted');
   assert((await searchTool.action({ ...searchArgs, cursor: searched.nextCursor })).isError);
-  assert((await searchTool.action({ ...searchArgs, turn_id: randomUUID() })).isError);
   assert((await searchTool.action({ ...searchArgs, target: 'chat:' + randomUUID() })).isError);
   assert.equal(await controller.messageRecords.find('group:target', 'slmsg~9'), null);
   controller.searchHistory = async (_scope, state, verify, signal) => {
@@ -305,7 +305,7 @@ await assert.rejects(owner.search('赞',async()=>{}),/SNOWLUMA_CONNECTION_UNAVAI
   assert(history.items.some(row => row.speaker?.role === 'assistant' && row.components.some(c => c.text === 'assistant prior answer')));
   assert(!JSON.stringify(history).includes('operator menu')); assert(!JSON.stringify(history).includes('REJECTED_TEXT'));
   const contextAccess = new ContextAccess({ scope: source, store, eventSocket: bridge.path });
-  const register = toolRegistrar({ registerTool(name, options, action) { tools.set(name, { options, action }); } }, toolPolicy());
+  const register = toolRegistrar({ registerTool(name, options, action) { tools.set(name, { options, action }); } }, toolPolicy(), { currentTurn: bridgeTurn(bridge.path) });
   const mediaContext = { scope: source, store, records: controller.messageRecords, messageImages: controller.messageImages, contextAccess };
   closeMessages = registerMessageTools(register, mediaContext);
   registerMessageImageTools(register, mediaContext);
