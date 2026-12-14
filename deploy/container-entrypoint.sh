@@ -27,5 +27,5 @@ import { chromium } from "playwright";
 try { accessSync(chromium.executablePath(), constants.R_OK | constants.X_OK); }
 catch { console.error("HOST_BROWSER_PACKAGE_MISSING: check WATCH_HOST_BROWSERS_DIR and the Playwright browser revision"); process.exit(1); }
 '
-mkdir -p /data/state /data/auth /data/codex
+mkdir -p /data/state /data/auth /data/codex /data/agy /data/claude
 exec "$@"

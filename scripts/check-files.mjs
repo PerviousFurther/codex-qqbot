@@ -144,7 +144,11 @@ try {
       assert.equal(acquisitions, 1); revoked = false;
       channel.client.getGroupFileUrl = async () => { channel.generation++; return { url: 'https://gzc-download.ftn.qq.com/file' }; };
       await assert.rejects(fileOwner.url(peerScope, attachmentId, async () => {}), /SNOWLUMA_CONNECTION_UNAVAILABLE/);
-      channel.client.getGroupFileUrl = async () => ({ url: 'http://gzc-download.ftn.qq.com/file' });
+      channel.client.getGroupFileUrl = async () => ({ url: 'http://tj-download.ftn.qq.com:8080/ftn_handler/file' });
+      assert.equal((await fileOwner.url(peerScope, attachmentId, async () => {})).url, 'http://tj-download.ftn.qq.com:8080/ftn_handler/file');
+      channel.client.getGroupFileUrl = async () => ({ url: 'file:///etc/passwd' });
+      await assert.rejects(fileOwner.url(peerScope, attachmentId, async () => {}), /FILE_URL_UNSUPPORTED/);
+      channel.client.getGroupFileUrl = async () => ({ url: 'http://127.0.0.1/file' });
       await assert.rejects(fileOwner.url(peerScope, attachmentId, async () => {}), /FILE_URL_UNSUPPORTED/);
       await receivedRecords.removeAttachment(peerScope, attachmentId);
       assert.equal(await receivedRecords.fileReference(peerScope, attachmentId), null);
@@ -166,8 +170,11 @@ try {
       assert.equal(toolFailure(Object.assign(new Error('OTHER_FAILURE'), { httpStatus: 302 })).content[0].single().http_status, undefined);
     } finally { globalThis.fetch = originalFetch; }
     assert(!isQQMediaUrl('https://gzc-download.ftn.qq.com/file'));
-    for (const url of ['http://gzc-download.ftn.qq.com/file', 'https://user:secret@gzc-download.ftn.qq.com/file',
-      'https://gzc-download.ftn.qq.com:444/file', 'https://gzc-download.ftn.qq.com.evil.test/file', 'https://127.0.0.1/file']) {
+    for (const url of ['http://gzc-download.ftn.qq.com/file', 'https://tj-download.ftn.qq.com:444/file', 'https://119.147.15.10/ftn_handler/file']) {
+      assert(isQQFileUrl(url));
+    }
+    for (const url of ['file:///etc/passwd', 'https://user:secret@gzc-download.ftn.qq.com/file',
+      'https://localhost/file', 'https://127.0.0.1/file', 'http://192.168.1.1/file', 'http://[::1]/file']) {
       assert(!isQQFileUrl(url)); await assert.rejects(downloadQQMedia(url), /IMAGE_HOST_UNSUPPORTED/);
     }
     assert(!redactQQMediaUrls('https://gzc-download.ftn.qq.com/private?token=secret').includes('secret'));

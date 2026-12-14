@@ -23,10 +23,13 @@ function fixture(options = {}) {
   const session = { rpc, threadId: 'thread', turns: 0,
     bridge: { bind: () => ({ turn: {}, close: async () => {} }) } };
   adapter.prepare = async () => session; adapter.modelsFor = async () => [];
-  const notify = (method, params) => rpc.emit('notification', { method, params: { threadId: session.threadId, ...params } });
+  const notify = (method, params) => {
+    rpc.emit('notification', { method, params: { threadId: session.threadId, ...params } });
+    return new Promise(resolve => setImmediate(resolve));
+  };
   const complete = () => {
-    notify('item/completed', { item: { type: 'agentMessage', text: JSON.stringify({ sharedState: null }) } });
-    notify('turn/completed', { turn: { status: 'completed' } });
+    rpc.emit('notification', { method: 'item/completed', params: { threadId: session.threadId, item: { type: 'agentMessage', text: JSON.stringify({ sharedState: null }) } } });
+    rpc.emit('notification', { method: 'turn/completed', params: { threadId: session.threadId, turn: { status: 'completed' } } });
   };
   return { adapter, rpc, session, started, notify, complete };
 }
@@ -94,45 +97,45 @@ const running = f.adapter.run({ scope: 'c2c:fixture', text: 'fixture', onUpdate:
 await assert.rejects(f.adapter.run({ scope: 'c2c:fixture', text: 'second' }), /CONVERSATION_BUSY/);
 await f.started;
 const opened = { type: 'webSearch', id: 'web', action: { type: 'openPage', url: 'https://github.com/v2fly?SECRET=1#PRIVATE' } };
-f.notify('item/started', { item: opened });
-f.notify('item/completed', { item: opened });
+await f.notify('item/started', { item: opened });
+await f.notify('item/completed', { item: opened });
 assert.equal(toolUpdates.at(-1).name, 'web_open_page');
 assert.deepEqual(toolUpdates.at(-1).urls, ['https://github.com/v2fly']);
-f.notify('item/started', { item: { type: 'webSearch', id: 'search', action: { type: 'search', query: 'SECRET_QUERY' } } });
-f.notify('item/completed', { item: { type: 'webSearch', id: 'search', results: [{ url: 'https://www.reddit.com/r/test?q=SECRET' }] } });
+await f.notify('item/started', { item: { type: 'webSearch', id: 'search', action: { type: 'search', query: 'SECRET_QUERY' } } });
+await f.notify('item/completed', { item: { type: 'webSearch', id: 'search', results: [{ url: 'https://www.reddit.com/r/test?q=SECRET' }] } });
 assert.deepEqual(toolUpdates.at(-1).urls, ['https://www.reddit.com/r/test']);
 const mcp = { type: 'mcpToolCall', server: 'video', id: 'read', tool: 'read_webpage',
   arguments: { url: 'https://github.com/v2fly?q=SECRET', ignored: 'SECRET_BODY' } };
-f.notify('item/started', { item: mcp });
-f.notify('item/completed', { item: { ...mcp, result: { content: [] } } });
+await f.notify('item/started', { item: mcp });
+await f.notify('item/completed', { item: { ...mcp, result: { content: [] } } });
 assert.deepEqual(toolUpdates.at(-1).urls, ['https://github.com/v2fly']);
 const openedMcp = { ...mcp, id: 'public-open', tool: 'open_webpage' };
-f.notify('item/started', { item: openedMcp });
-f.notify('item/completed', { item: { ...openedMcp, result: { content: [] } } });
+await f.notify('item/started', { item: openedMcp });
+await f.notify('item/completed', { item: { ...openedMcp, result: { content: [] } } });
 assert.equal(toolUpdates.at(-1).name, 'open_webpage');
 assert.deepEqual(toolUpdates.at(-1).urls, ['https://github.com/v2fly']);
 assert(!JSON.stringify(toolUpdates).includes('SECRET'));
 const contextMcp = { type: 'mcpToolCall', server: 'video', id: 'context-read', tool: 'read_chat_context',
   arguments: { query: 'SECRET_QUERY', target: 'SECRET_ALIAS' } };
-f.notify('item/started', { item: contextMcp });
-f.notify('item/completed', { item: { ...contextMcp, result: { content: [] } } });
+await f.notify('item/started', { item: contextMcp });
+await f.notify('item/completed', { item: { ...contextMcp, result: { content: [] } } });
 assert.equal(toolUpdates.at(-1).name, 'read_chat_context');
 for (const tool of ['list_files', 'read_file', 'save_file', 'delete_file']) {
   const note = { type: 'mcpToolCall', server: 'video', id: `note-${tool}`, tool,
     arguments: { area: 'memory', name: 'SECRET_NAME.md', text: 'SECRET_BODY' } };
-  f.notify('item/started', { item: note });
+  await f.notify('item/started', { item: note });
   assert.equal(toolUpdates.at(-1).memoryNote, true);
   // Completion may omit arguments; retain only the fixed classification.
-  f.notify('item/completed', { item: { ...note, arguments: undefined, result: { content: [] } } });
+  await f.notify('item/completed', { item: { ...note, arguments: undefined, result: { content: [] } } });
   assert.equal(toolUpdates.at(-1).memoryNote, true);
-  f.notify('item/started', { item: { ...note, id: `file-${tool}`, arguments: { area: 'workspace' } } });
+  await f.notify('item/started', { item: { ...note, id: `file-${tool}`, arguments: { area: 'workspace' } } });
   assert.equal(toolUpdates.at(-1).memoryNote, undefined);
-  f.notify('item/completed', { item: { ...note, id: `file-${tool}`, arguments: undefined } });
+  await f.notify('item/completed', { item: { ...note, id: `file-${tool}`, arguments: undefined } });
   assert.equal(toolUpdates.at(-1).memoryNote, undefined);
 }
 assert(!JSON.stringify(toolUpdates).includes('SECRET'));
 assert(!JSON.stringify(updates).includes('https://'));
-f.notify('error', { willRetry: true, error: { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } }, message: 'SECRET_BODY' } });
+await f.notify('error', { willRetry: true, error: { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } }, message: 'SECRET_BODY' } });
 assert.equal(updates.at(-1).stage, 'model_error'); assert.equal(updates.at(-1).agentCode, 'httpConnectionFailed');
 assert.equal(updates.at(-1).httpStatus, 503); assert.equal(updates.at(-1).kind, 'retrying');
 assert(!JSON.stringify(updates).includes('SECRET_BODY'));
@@ -140,9 +143,9 @@ for (const [name, kind, extension] of [['SECRET_NAME.PNG', 'image'], ['SECRET_NA
   ['SECRET_NAME.mp4', 'video'], ['SECRET_NAME.mp3', 'audio'], ['SECRET_NAME.txt', 'text'],
   ['SECRET_NAME.xyz', 'binary', 'xyz'], ['SECRET_NAME', 'no_extension']]) {
   const item = { type: 'mcpToolCall', server: 'video', id: `suffix-${kind}`, tool: 'save_file', arguments: { name, text: 'SECRET_BODY' } };
-  f.notify('item/started', { item });
+  await f.notify('item/started', { item });
   assert.equal(toolUpdates.at(-1).fileKind, kind);
-  f.notify('item/completed', { item: { ...item, arguments: undefined } });
+  await f.notify('item/completed', { item: { ...item, arguments: undefined } });
   assert.equal(toolUpdates.at(-1).fileKind, kind);
   assert.equal(toolUpdates.at(-1).fileExtension, extension);
 }
@@ -150,11 +153,11 @@ assert(!JSON.stringify(toolUpdates).includes('SECRET'));
 assert(!JSON.stringify(updates).includes('fileExtension'));
 const localMarkdown = { type: 'mcpToolCall', server: 'video', id: 'local-markdown', tool: 'save_file',
   arguments: { area: 'workspace', name: 'LOCAL.md' } };
-f.notify('item/started', { item: localMarkdown });
+await f.notify('item/started', { item: localMarkdown });
 assert.equal(toolUpdates.at(-1).memoryNote, undefined); assert.equal(toolUpdates.at(-1).fileKind, 'text');
-f.notify('item/completed', { item: { ...localMarkdown, result: { content: [] } } });
+await f.notify('item/completed', { item: { ...localMarkdown, result: { content: [] } } });
 const beforeFinal = toolUpdates.length;
-f.notify('item/started', { item: { type: 'agentMessage', phase: 'final_answer' } });
+await f.notify('item/started', { item: { type: 'agentMessage', phase: 'final_answer' } });
 f.complete(); await running;
 assert.equal(toolUpdates.length, beforeFinal); // Structured final output is not a recipient reply.
 assert.equal(f.rpc.listenerCount('diagnostic'), 0); assert.equal(f.adapter.runningScopes.size, 0);

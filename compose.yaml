@@ -24,6 +24,8 @@ services:
       HOME: /data
       CODEX_HOME: /data/codex
       WATCH_CODEX_HOME: /data/codex
+      WATCH_AGY_HOME: /data/agy
+      WATCH_CLAUDE_HOME: /data/claude
       WATCH_DATA_DIR: /data/state
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
       WATCH_AUDIO_MODEL_DIR: ${WATCH_AUDIO_MODEL_DIR:-/models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25}
@@ -103,7 +105,19 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ${WATCH_HOST_BROWSERS_DIR:-/home/YUE___/cloudcli-docker/data/home/.cache/ms-playwright}
+        source: ${WATCH_HOST_AGY_BIN_DIR:-/home/YUE___/.local/bin}
+        target: /opt/host-agy-bin
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WATCH_HOST_ANTHROPIC_DIR:-/home/YUE___/.nvm/versions/node/v24.22.1/lib/node_modules/@anthropic-ai}
+        target: /opt/host-anthropic
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WATCH_HOST_BROWSERS_DIR:-/home/YUE___/.cache/ms-playwright}
         target: /ms-playwright
         read_only: true
         bind:

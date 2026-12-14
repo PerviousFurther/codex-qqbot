@@ -9,14 +9,17 @@ const options = {};
 for (let i = 2; i < process.argv.length; i++) {
   const arg = process.argv[i];
   if (['--all', '--offline'].includes(arg)) options[arg] = true;
-  else if (['--data-dir', '--codex-home'].includes(arg) && process.argv[i + 1] && !process.argv[i + 1].startsWith('--')) options[arg] = process.argv[++i];
-  else throw new Error('Usage: node scripts/clear-chat-records.mjs --all --offline [--data-dir PATH] [--codex-home PATH]');
+  else if (['--data-dir', '--codex-home', '--claude-home'].includes(arg) && process.argv[i + 1] && !process.argv[i + 1].startsWith('--')) options[arg] = process.argv[++i];
+  else throw new Error('Usage: node scripts/clear-chat-records.mjs --all --offline [--data-dir PATH] [--codex-home PATH] [--claude-home PATH]');
 }
 if (!options['--all'] || !options['--offline']) throw new Error('STOP_BOT_FIRST_AND_PASS_ALL_OFFLINE');
 const state = resolve(options['--data-dir'] ?? process.env.WATCH_DATA_DIR ?? '.state');
 const codex = resolve(options['--codex-home'] ?? process.env.WATCH_CODEX_HOME ?? '.auth/codex');
-if ([state, codex].some(path => path === dirname(path) || path === homedir()) || codex === resolve(homedir(), '.codex')
-  || state === codex || state.startsWith(codex + '/') || codex.startsWith(state + '/')) throw new Error('ISOLATED_SERVICE_DIRECTORIES_REQUIRED');
+const claude = resolve(options['--claude-home'] ?? process.env.WATCH_CLAUDE_HOME ?? '.auth/claude');
+const nested = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
+if ([state, codex, claude].some(path => path === dirname(path) || path === homedir()) || codex === resolve(homedir(), '.codex')
+  || claude === resolve(homedir(), '.claude') || nested(state, codex) || nested(state, claude) || nested(codex, claude))
+  throw new Error('ISOLATED_SERVICE_DIRECTORIES_REQUIRED');
 for (const entry of await readdir('/proc')) {
   if (!/^\d+$/.test(entry)) continue;
   const args = await readFile(`/proc/${entry}/cmdline`).catch(() => Buffer.alloc(0));
@@ -35,8 +38,8 @@ async function removeChild(root, name) {
   await rm(path, { recursive: info.isDirectory() && !info.isSymbolicLink(), force: true });
   return true;
 }
-let checkpoints = 0, stateAreas = 0, codexAreas = 0;
-const hasState = await existingDirectory(state), hasCodex = await existingDirectory(codex);
+let checkpoints = 0, stateAreas = 0, codexAreas = 0, claudeAreas = 0;
+const hasState = await existingDirectory(state), hasCodex = await existingDirectory(codex), hasClaude = await existingDirectory(claude);
 if (hasState) {
   const store = new Store(state);
   const directory = join(state, 'conversations');
@@ -61,5 +64,11 @@ if (hasCodex) for (const name of await readdir(codex)) {
     if (await removeChild(codex, name)) codexAreas++;
   }
 }
-console.log(JSON.stringify({ state: 'CHAT_RECORDS_CLEARED', checkpoints, stateAreas, codexAreas,
+// Claude Code session transcripts and per-session caches; credentials and settings stay.
+if (hasClaude) for (const name of await readdir(claude)) {
+  if (['projects', 'history.jsonl', 'todos', 'shell-snapshots', 'session-env', 'file-history', 'debug', 'plans'].includes(name)) {
+    if (await removeChild(claude, name)) claudeAreas++;
+  }
+}
+console.log(JSON.stringify({ state: 'CHAT_RECORDS_CLEARED', checkpoints, stateAreas, codexAreas, claudeAreas,
   preserved: 'credentials, authorization, settings, model choices, persona, role state, video facts' }));

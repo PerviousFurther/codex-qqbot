@@ -92,7 +92,11 @@ Message consumers select stream stages directly. Tool actions return an ordered 
 | `group-scheduler.mjs` | Timer lifecycle and reloading the group before task dispatch | Models or QQ transport |
 | `group-task-instructions.mjs` | Discussion-batch task wording | Authorization or execution |
 | `controller.mjs` | Component assembly, conversation lanes, model-turn coordination, stop/recovery and service lifecycle | Command routing, receipt collection or management page branches |
-| `codex-adapter.mjs` | Restricted model process, session/turn protocol, MCP configuration and reply binding | QQ authorization or group scheduling |
+| `agent-router.mjs` | Model-driven driver routing, aggregated model catalogue, shared `maxSessions` LRU pool, provider-switch checkpoint isolation and capability-gated `steer`/`compact` | Specific model CLI/RPC wire protocols or QQ authorization |
+| `agent-turn.mjs` | Shared turn-stream runner (`AsyncIterable<AgentEvent>`), `ReplyBridge` binding, tool timing/feedback, final `{ sharedState }` validation and turn cleanup | Process management or provider-specific wire parsing |
+| `codex-driver.mjs`, `codex-adapter.mjs` | Codex JSON-RPC driver (restricted process, thread/turn protocol, MCP config, event translation) and single-driver adapter wrapper | QQ authorization or group scheduling |
+| `agy-driver.mjs` | Optional Antigravity CLI (`agy`) driver: per-conversation isolated MCP/rules/settings, NDJSON `stream-json` translation and conversation resume | QQ authorization or group scheduling |
+| `claude-driver.mjs` | Optional Claude Code CLI driver: one restricted `claude -p` process per turn (isolated `CLAUDE_CONFIG_DIR`, no setting sources/CLAUDE.md/auto-memory/connectors, built-in tools limited to `WebSearch`, `dontAsk` with the `toolPolicy` MCP allowlist, strict single `video` MCP config), fail-closed `system/init` checks, `stream-json` event translation, `--json-schema` final output and `--resume` sessions | QQ authorization or group scheduling |
 | `group-replies.mjs` | Per-turn automatic-speech state, owned reservation and per-message rechecks | Enabling switches or creating model tasks |
 | `chat-response.mjs` | One foreground request's output order, command responses and completion | Starting a model task |
 | `chat-delivery.mjs` | One `send(scope, content, options)` entry for text/media/files/buttons/interactions, access/commit guards, acceptance archival and typed transport errors | Choosing whether a background group may speak |
